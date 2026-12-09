@@ -1,0 +1,235 @@
+export const MAX_BYTES = 300_000;
+export const MAX_SECONDS = 3;
+const STICKER_EXTENSION = ".apng";
+
+export type Source =
+  | { kind: "file"; path: string; name: string }
+  | { kind: "instagram"; url: string };
+
+export type Stage = "Downloading" | "Reading" | "Preparing preview" | "Converting" | "Checking";
+export type Clip = { start: number; duration: number };
+export type Media = { path: string; name: string; duration: number; still: boolean };
+export type Sticker = { file: string; width: number; duration: number; bytes: number };
+export type Process = "ffmpeg" | "ffprobe" | "gallery-dl";
+
+export interface Workspace {
+  run(tool: Process, args: string[]): Promise<string>;
+  list(): Promise<string[]>;
+  read(file: string): Promise<Uint8Array>;
+  size(file: string): Promise<number>;
+  report(stage: Stage): Promise<void>;
+}
+
+const settings = [
+  { size: 512, fps: 24, colors: 0 },
+  { size: 512, fps: 20, colors: 192 },
+  { size: 512, fps: 15, colors: 128 },
+  { size: 384, fps: 15, colors: 128 },
+  { size: 320, fps: 12, colors: 96 },
+  { size: 256, fps: 10, colors: 64 },
+  { size: 192, fps: 8, colors: 48 },
+  { size: 128, fps: 6, colors: 32 },
+  { size: 96, fps: 6, colors: 24 },
+];
+
+export function instagramURL(input: string): string {
+  const error = "Paste a link to an Instagram post or Reel.";
+  let url: URL;
+  try {
+    url = new URL(input.trim());
+  } catch {
+    throw new Error(error);
+  }
+  if (url.protocol !== "https:" || !["www.instagram.com", "instagram.com", "m.instagram.com"].includes(url.host)
+      || url.username || url.password || !/^\/(p|reel|tv)\/[A-Za-z0-9_-]+\/?$/.test(url.pathname)) {
+    throw new Error(error);
+  }
+  return `https://www.instagram.com${url.pathname.replace(/\/$/, "")}/`;
+}
+
+function record(value: unknown): Record<string, unknown> {
+  if (typeof value === "object" && value !== null) return Object.fromEntries(Object.entries(value));
+  return {};
+}
+
+function positive(value: unknown): number {
+  const number = typeof value === "number" || typeof value === "string" ? Number(value) : 0;
+  return Number.isFinite(number) && number > 0 ? number : 0;
+}
+
+export function inspectMedia(probe: string, path: string, name: string): Media {
+  const parsed: unknown = JSON.parse(probe);
+  const { streams, format } = record(parsed);
+  const stream = Array.isArray(streams)
+    ? streams.map(record).find((candidate) => candidate.codec_type === "video" && record(candidate.disposition).attached_pic !== 1)
+    : undefined;
+  if (!stream || !positive(stream.width) || !positive(stream.height)) {
+    throw new Error("This file does not contain a readable image or video.");
+  }
+  const container = record(format);
+  const formatName = typeof container.format_name === "string" ? container.format_name : "";
+  const still = positive(stream.nb_frames) === 1 || formatName.endsWith("_pipe")
+    || formatName === "image2" || formatName === "image2pipe";
+  const duration = positive(stream.duration) || positive(container.duration);
+  return { path, name, still, duration: still ? 0 : duration || MAX_SECONDS };
+}
+
+export async function prepareMedia(workspace: Workspace, source: Source): Promise<Media[]> {
+  let files: { path: string; name: string }[];
+  if (source.kind === "instagram") {
+    const url = instagramURL(source.url);
+    await workspace.report("Downloading");
+    try {
+      await workspace.run("gallery-dl", [
+        "--config-ignore", "--no-input", "--no-mtime", "--range", "1-20",
+        "--directory", ".",
+        "--filename", "instagram-{shortcode}-{num}.{extension}",
+        "-o", "extractor.instagram.videos=merged",
+        "--", url,
+      ]);
+    } catch (cause) {
+      throw new Error("Couldn’t download this Instagram post. Open it in Instagram and add a local copy.", { cause });
+    }
+    files = (await workspace.list()).filter((name) => /^instagram-.*\.(avif|gif|heic|jpe?g|mov|mp4|png|webm|webp)$/i.test(name))
+      .sort((a, b) => a.localeCompare(b, "en", { numeric: true })).map((name) => ({ path: name, name }));
+    if (!files.length) throw new Error("Instagram returned no images or video. Add a local copy to try again.");
+  } else {
+    files = [source];
+  }
+
+  await workspace.report("Reading");
+  const media: Media[] = [];
+  for (const file of files) {
+    try {
+      const result = await workspace.run("ffprobe", [
+        "-v", "error", "-protocol_whitelist", "file,pipe",
+        "-show_format", "-show_streams", "-of", "json", "-i", file.path,
+      ]);
+      media.push(inspectMedia(result, file.path, file.name));
+    } catch (cause) {
+      if (files.length === 1) {
+        throw new Error("Couldn’t read this file. Check that it opens as an image or video.", { cause });
+      }
+    }
+  }
+  if (!media.length) throw new Error("None of the items in this post could be read.");
+  return media;
+}
+
+export function clipFor(media: Media, selection?: Clip): Clip {
+  if (media.still) return { start: 0, duration: 1 };
+  const { start, duration } = selection ?? { start: 0, duration: Math.min(media.duration, MAX_SECONDS) };
+  if (!Number.isFinite(start) || !Number.isFinite(duration) || start < 0 || duration <= 0
+      || duration > MAX_SECONDS || start + duration > media.duration + 1e-7) {
+    throw new Error("Choose a clip of up to 3 seconds within this video.");
+  }
+  return { start, duration };
+}
+
+function decoder(path: string, start: number): string[] {
+  return [
+    "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+    "-protocol_whitelist", "file,pipe",
+    "-ss", String(start), "-i", path,
+    "-map", "0:V:0", "-an", "-map_metadata", "-1",
+  ];
+}
+
+export async function makeTrimPreview(workspace: Workspace, media: Media, file: string): Promise<void> {
+  await workspace.report("Preparing preview");
+  await workspace.run("ffmpeg", [
+    ...decoder(media.path, 0), "-vf",
+    "fps=24,scale=640:640:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1",
+    "-c:v", "h264_videotoolbox", "-allow_sw", "1", "-b:v", "900k", "-pix_fmt", "yuv420p",
+    "-g", "24", "-movflags", "+faststart", file,
+  ]);
+}
+
+export function validateSticker(data: Uint8Array): Omit<Sticker, "file"> {
+  const bytes = data.byteLength;
+  if (bytes >= MAX_BYTES) throw new Error("Couldn’t fit this clip under 300 KB. Try a shorter selection.");
+  const view = new DataView(data.buffer, data.byteOffset, bytes);
+  if (bytes < 33 || view.getUint32(0) !== 0x89504e47 || view.getUint32(4) !== 0x0d0a1a0a
+      || view.getUint32(12) !== 0x49484452) {
+    throw new Error("The encoder did not produce a PNG.");
+  }
+  const width = view.getUint32(16);
+  if (width !== view.getUint32(20) || width < 10 || width > 512) {
+    throw new Error("The sticker must be square and at most 512 × 512.");
+  }
+  let frameCount = 0;
+  let delays = 0;
+  let duration = 0;
+  let end = false;
+  for (let offset = 8; offset + 12 <= bytes;) {
+    const length = view.getUint32(offset);
+    const kind = view.getUint32(offset + 4);
+    const start = offset + 8;
+    const next = start + length + 4;
+    if (next > bytes) break;
+    if (kind === 0x6163544c && length === 8) {
+      frameCount = view.getUint32(start);
+      if (view.getUint32(start + 4) !== 0) throw new Error("The sticker must loop forever.");
+    }
+    if (kind === 0x6663544c && length === 26) {
+      delays++;
+      duration += (view.getUint16(start + 20) || 1) / (view.getUint16(start + 22) || 100);
+    }
+    if (kind === 0x49454e44 && length === 0) {
+      end = next === bytes;
+      break;
+    }
+    offset = next;
+  }
+  if (!end || frameCount < 2 || delays !== frameCount || duration > MAX_SECONDS + 1e-7) {
+    throw new Error("The encoder didn’t produce a complete animation of up to 3 seconds.");
+  }
+  return { width, bytes, duration: Math.round(duration * 1e9) / 1e9 };
+}
+
+export async function convertSticker(
+  workspace: Workspace, media: Media, file: string, selection?: Clip,
+): Promise<Sticker> {
+  const clip = clipFor(media, selection);
+  await workspace.report("Converting");
+  for (const { size, fps, colors } of settings) {
+    const margin = Math.max(3, Math.round(size / 32));
+    const edge = size - 2 * margin;
+    const frameCount = media.still ? 2 : Math.max(2, Math.floor(clip.duration * fps + 1e-7));
+    const frameRate = media.still ? 2 : frameCount < 3 ? Math.max(fps, Math.ceil(frameCount / clip.duration)) : fps;
+    const timing = media.still
+      ? ["loop=loop=1:size=1:start=0", "setpts=N/(2*TB)"]
+      : [`trim=duration=${clip.duration}`, "setpts=PTS-STARTPTS", "tpad=stop_mode=clone:stop_duration=1", `fps=${frameRate}`];
+    let filter = [
+      ...timing,
+      `scale=${edge}:${edge}:force_original_aspect_ratio=decrease`, "setsar=1", "format=rgba",
+      `pad=${size}:${size}:(ow-iw)/2:(oh-ih)/2:color=0x00000000`,
+    ].join(",");
+    if (colors) {
+      filter += `,split[frames][palette_input];[palette_input]palettegen=max_colors=${colors}[palette];[frames][palette]paletteuse=dither=bayer`;
+    }
+    await workspace.run("ffmpeg", [
+      ...decoder(media.path, clip.start), "-vf", filter,
+      "-r", String(frameRate), "-frames:v", String(frameCount), "-compression_level", "9",
+      "-plays", "0", "-f", "apng", file,
+    ]);
+    if (await workspace.size(file) >= MAX_BYTES) continue;
+    await workspace.report("Checking");
+    return { file, ...validateSticker(await workspace.read(file)) };
+  }
+  throw new Error("Couldn’t fit this clip under 300 KB. Try a shorter selection.");
+}
+
+export function stickerFilename(name: string): string {
+  const stem = name.replace(/\.[^.]+$/, "").replace(/[\u0000-\u001f/:\\]/g, "-").replace(/^\.+/, "").trim();
+  return `${Array.from(stem).slice(0, 60).join("") || "sticker"}${STICKER_EXTENSION}`;
+}
+
+export function availableFilename(name: string, used: ReadonlySet<string>): string {
+  const stem = name.slice(0, -STICKER_EXTENSION.length);
+  let next = name;
+  for (let suffix = 2; used.has(next.normalize("NFC").toLowerCase()); suffix++) {
+    next = `${stem} ${suffix}${STICKER_EXTENSION}`;
+  }
+  return next;
+}

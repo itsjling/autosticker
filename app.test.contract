@@ -1,0 +1,13 @@
+test "start with the import controls" on macos
+  clock settle
+  expect tree has "drop-zone"
+  expect tree has "instagram-link"
+  expect disabled "save-all"
+
+test "a failed Instagram link appears in the queue" on macos
+  type "instagram-link" "https://example.com/reel/bad/"
+  tap "add-link"
+  clock +1
+  clock settle
+  clock data
+  expect text "status-input-0" == "Paste a link to an Instagram post or Reel."

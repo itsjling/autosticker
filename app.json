@@ -1,0 +1,28 @@
+{
+  "host": {
+    "macos": {
+      "minimumOS": "14.0",
+      "window": {
+        "width": 900,
+        "height": 700,
+        "minWidth": 680,
+        "minHeight": 570
+      }
+    }
+  },
+  "deploy": {
+    "store": {
+      "macos": "0"
+    }
+  },
+  "$schema": ".exact/checkout/scripts/app.schema.json",
+  "name": "Thestickerator",
+  "short_name": "Thestickerator",
+  "id": "com.bene.thestickerator",
+  "start_url": "/",
+  "display": "standalone",
+  "app": {
+    "id": "com.bene.thestickerator",
+    "name": "Thestickerator"
+  }
+}

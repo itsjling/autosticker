@@ -1,0 +1,263 @@
+shape Job
+  id: string
+  name: string
+  source: string
+  isLink: bool
+  bucket: string
+  state: string
+  duration: number
+  still: bool
+  preview: string
+  file: string
+  bytes: number
+  width: number
+  length: number
+  error: string
+
+shape MediaItem
+  id: string
+  bucket: string
+  path: string
+  name: string
+  duration: number
+  still: bool
+
+shape Preparation
+  error: string
+  url: string
+  items: MediaItem[]
+
+shape Preview
+  path: string
+  error: string
+
+shape Sticker
+  file: string
+  preview: string
+  bytes: number
+  width: number
+  duration: number
+  error: string
+
+shape ExportItem
+  name: string
+  file: string
+
+shape Message
+  text: string
+
+fn newJob(id: string, name: string, source: string, isLink: bool): Job = Job(id=id, name=name, source=source, isLink=isLink, bucket="", state="queued", duration=0, still=false, preview="", file="", bytes=0, width=0, length=0, error="")
+fn mediaJob(m: MediaItem): Job = Job(id=m.id, name=m.name, source=m.path, isLink=false, bucket=m.bucket, state="queued-media", duration=m.duration, still=m.still, preview="", file="", bytes=0, width=0, length=0, error="")
+fn failedJob(job: Job, error: string, url: string): Job = Job(id=job.id, name=job.name, source=url, isLink=job.isLink, bucket=job.bucket, state="failed", duration=job.duration, still=job.still, preview="", file="", bytes=0, width=0, length=0, error=error)
+fn seconds(value: number): string = `${round(value * 100) / 100} s`
+
+component Thestickerator
+  state jobs: Job[] = []
+  state sequence = 0
+  state activeId = ""
+  state selectedId = ""
+  state url = ""
+  state notice = ""
+  state overDrop = false
+  state start = 0
+  state clipLength = 3
+  state seek = 0
+  state paused = true
+  state previewError = ""
+  derive next = match jobs.filter(j => j.state == "queued" or j.state == "queued-media").at(0) { case some(j) => j, case none => newJob("", "", "", false) }
+  derive active = match jobs.filter(j => j.id == activeId).at(0) { case some(j) => j, case none => newJob("", "", "", false) }
+  derive selected = match jobs.filter(j => j.id == selectedId and j.state == "ready").at(0) { case some(j) => j, case none => newJob("", "", "", false) }
+  derive ready = jobs.filter(j => j.state == "ready")
+  derive trimming = activeId != "" and active.state == "trim"
+  derive startMax = max(0, active.duration - clipLength)
+  derive lengthMax = min(3, active.duration - start)
+  derive activeLabel = active.state == "queued" ? (active.isLink ? "Downloading" : "Reading") : active.state == "queued-media" ? (active.duration > 3 ? "Preparing preview" : "Converting") : active.state == "encoding" ? (live.text == "Checking" ? "Checking" : "Converting") : "Choose a clip"
+  resource live = stage(active.bucket, active.id) when active.bucket != "" and active.state == "encoding" as shape Message else empty(text="")
+  resource suggested = saveName(selected.name) when selected.id != "" as shape Message else empty(text="sticker.apng")
+  mutation prepared as shape Preparation then didPrepare
+  mutation previewed as shape Preview then didPreview
+  mutation encoded as shape Sticker then didEncode
+  mutation batch as shape Message then didSaveBatch
+
+  action dropped(event)
+    overDrop = false
+    jobs = jobs.concat(event.files.filter(f => f.type != "" or f.size > 0).map((f, i) => newJob(`input-${sequence + i}`, f.name, f.path, false)))
+    sequence = sequence + event.files.length
+  action dragOver
+    overDrop = true
+  action dragLeave
+    overDrop = false
+  action filePicked(path)
+    let name = match path.split("/").at(-1) { case some(value) => value, case none => "File" }
+    jobs = jobs.concat([newJob(`input-${sequence}`, name, path, false)])
+    sequence = sequence + 1
+  action browse
+    showOpenFilePicker("file-input", true)
+  action editURL(value)
+    url = value
+  action addLink
+    if url.trim() != ""
+      jobs = jobs.concat([newJob(`input-${sequence}`, "Instagram", url.trim(), true)])
+      sequence = sequence + 1
+      url = ""
+      notice = ""
+
+  task queue when activeId == "" and next.id != "" key=next.id
+    after(1, work)
+  action work
+    if activeId == "" and next.id != ""
+      activeId = next.id
+      if next.state == "queued"
+        send prepared = prepare(next.source, next.name, next.isLink)
+      else if next.duration > 3
+        send previewed = trimPreview(next.bucket, next.id, next.source, next.name, next.duration)
+      else
+        send encoded = encode(next.bucket, next.id, next.source, next.name, next.duration, next.still, 0, min(3, next.duration))
+
+  action didPrepare(result)
+    if result.error != ""
+      jobs = jobs.map(j => j.id == activeId ? failedJob(j, result.error, result.url) : j)
+    else
+      let index = jobs.map(j => j.id).indexOf(activeId)
+      jobs = jobs.slice(0, index).concat(result.items.map(m => mediaJob(m))).concat(jobs.slice(index + 1))
+    activeId = ""
+
+  action didPreview(result)
+    start = 0
+    clipLength = 3
+    seek = 0
+    paused = true
+    previewError = result.error
+    jobs = jobs.map(j => j.id == activeId ? Job(id=j.id, name=j.name, source=j.source, isLink=false, bucket=j.bucket, state="trim", duration=j.duration, still=false, preview=result.path, file="", bytes=0, width=0, length=0, error="") : j)
+
+  action scrub(value)
+    let nextStart = min(startMax, max(0, value))
+    start = nextStart
+    seek = nextStart
+    paused = true
+  action changeLength(value)
+    clipLength = min(lengthMax, max(0.1, value))
+    paused = true
+  action playSelection
+    if paused
+      seek = seek == start ? start + 0.001 : start
+      paused = false
+    else
+      paused = true
+  action moved(time)
+    if not paused and time >= start + clipLength
+      paused = true
+  action ended
+    paused = true
+  action previewFailed(message: string)
+    previewError = "This preview couldn’t play. You can still choose the time range."
+
+  action useClip
+    paused = true
+    jobs = jobs.map(j => j.id == activeId ? Job(id=j.id, name=j.name, source=j.source, isLink=false, bucket=j.bucket, state="encoding", duration=j.duration, still=false, preview="", file="", bytes=0, width=0, length=0, error="") : j)
+    send encoded = encode(active.bucket, active.id, active.source, active.name, active.duration, false, start, clipLength)
+  action skip
+    paused = true
+    jobs = jobs.filter(j => j.id != activeId)
+    activeId = ""
+
+  action didEncode(result)
+    if result.error != ""
+      jobs = jobs.map(j => j.id == activeId ? failedJob(j, result.error, "") : j)
+    else
+      jobs = jobs.map(j => j.id == activeId ? Job(id=j.id, name=j.name, source=j.source, isLink=false, bucket=j.bucket, state="ready", duration=j.duration, still=j.still, preview=result.preview, file=result.file, bytes=result.bytes, width=result.width, length=result.duration, error="") : j)
+      selectedId = activeId
+    activeId = ""
+
+  action select(id)
+    selectedId = id
+  action saveOne
+    if selected.file != ""
+      saveFile("saved-file", selected.file, suggested.text, startIn="downloads")
+  action fileSaved(value)
+    notice = "Sticker saved."
+  action saveAll
+    showDirectoryPicker("folder-input", startIn="downloads")
+  action folderPicked(folder)
+    if folder != ""
+      notice = "Saving stickers…"
+      send batch = exportBatch(folder, ready.map(j => ExportItem(name=j.name, file=j.file)))
+  action didSaveBatch(result)
+    notice = result.text
+
+  view
+    column testId="root" width="100%" height="100%" box-sizing="border-box" padding=24 gap=18 background-color="-exact-background" color="-exact-label"
+      input id="file-input" display="none" change=filePicked
+      input id="saved-file" display="none" change=fileSaved
+      input id="folder-input" display="none" change=folderPicked
+      row gap=16 align-items="center"
+        column gap=4 flex=1
+          text "Thestickerator" role="heading" aria-level=1 font-size=25 font-weight=700
+          text "Make Signal stickers from images and clips." font-size=13 color="-exact-secondary-label"
+        button press=saveAll disabled=(ready.length == 0 or pending(batch)) testId="save-all"
+          text "Save All…"
+      column drop=dropped dragover=dragOver dragleave=dragLeave testId="drop-zone" gap=8 padding=15 align-items="center" justify-content="center" background-color=(overDrop ? "-exact-fill" : "-exact-secondary-background") border-width=1 border-style="dashed" border-color="-exact-separator" border-radius=12
+        text "Drop images or videos here" font-size=15 font-weight=600
+        button press=browse testId="browse"
+          text "Choose Files…"
+      row gap=8 align-items="center"
+        input id="instagram-link" testId="instagram-link" type="text" aria-label="Instagram post or Reel link" placeholder="Paste an Instagram link" value=url input=editURL submit=addLink flex=1 min-width=0
+        button press=addLink testId="add-link" disabled=(url.trim() == "")
+          text "Add Link"
+      row flex=1 min-height=0 gap=18
+        column width="14rem" flex-shrink=0 min-height=0 gap=8
+          text "Queue" role="heading" aria-level=2 font-size=14 font-weight=600
+          if jobs.length == 0
+            text "Added files will appear here." font-size=13 color="-exact-secondary-label"
+          else
+            scroll flex=1 min-height=0 testId="queue"
+              column gap=2
+                for job in jobs key=job.id
+                  column gap=3 padding=7 border-radius=6 background-color=(job.id == selectedId and not trimming ? "-exact-secondary-background" : "transparent")
+                    if job.state == "ready"
+                      button press=select(job.id) testId=`job-${job.id}` aria-label=`Preview ${job.name}`
+                        text job.name line-clamp=1
+                    else
+                      text job.name line-clamp=1 font-size=13 font-weight=600
+                    text (job.id == activeId ? activeLabel : job.state == "ready" ? "Ready" : job.state == "failed" ? job.error : "Queued") testId=`status-${job.id}` font-size=12 color=(job.state == "failed" ? "-exact-system-red" : "-exact-secondary-label")
+                    if job.state == "failed" and job.isLink and job.source != ""
+                      link href=job.source target="_blank"
+                        text "Open in Instagram"
+        column flex=1 min-width=0 min-height=0 gap=9
+          if trimming
+            text "Choose a clip" testId="trim-title" role="heading" aria-level=2 font-size=17 font-weight=650
+            if active.preview != "" and previewError == ""
+              video active.preview id="trim-video" testId="trim-video" aria-label="Clip preview" autoplay=false muted=true paused=paused currentTime=seek timeupdate=moved ended=ended error=previewFailed preload="auto" width="100%" flex=1 min-height=90 object-fit="contain" background-color="-exact-secondary-background" border-radius=8
+            else
+              text previewError testId="preview-error" font-size=12 color="-exact-secondary-label"
+            row align-items="center" gap=8
+              text "Start" width=53 font-size=12
+              input type="range" testId="trim-start" aria-label="Clip start" min=0 max=startMax step=0.01 value=start input=scrub flex=1
+              text seconds(start) width=62 font-size=12 font-variant-numeric="tabular-nums" text-align="right"
+            row align-items="center" gap=8
+              text "Length" width=53 font-size=12
+              input type="range" testId="trim-length" aria-label="Clip length" min=0.1 max=lengthMax step=0.01 value=clipLength input=changeLength flex=1
+              text seconds(clipLength) width=62 font-size=12 font-variant-numeric="tabular-nums" text-align="right"
+            row gap=8 align-items="center"
+              button press=playSelection testId="play-clip" disabled=(active.preview == "" or previewError != "")
+                text (paused ? "Play Clip" : "Pause")
+              text `${seconds(start)} – ${seconds(start + clipLength)}` testId="trim-range" flex=1 font-size=12 font-variant-numeric="tabular-nums" color="-exact-secondary-label"
+              button press=skip testId="skip-clip"
+                text "Skip"
+              button press=useClip testId="convert-clip" buttonStyle="filled"
+                text "Convert Clip"
+          else if selected.id != ""
+            text "Sticker preview" role="heading" aria-level=2 font-size=17 font-weight=650
+            column flex=1 min-height=100 align-items="center" justify-content="center" border-radius=8 background-color="-exact-secondary-background"
+              image (selected.preview == "" ? selected.file : selected.preview) testId="sticker-preview" alt=selected.name width="100%" flex=1 min-height=0 object-fit="contain"
+            if not selected.still and selected.preview == ""
+              text "Playback is unavailable. You can still save the animated sticker." font-size=12 color="-exact-secondary-label"
+            row align-items="center" gap=8
+              text `APNG · ${round(selected.bytes / 100) / 10} KB · ${selected.width} × ${selected.width} · ${seconds(selected.length)}` testId="sticker-stats" flex=1 font-size=12 font-variant-numeric="tabular-nums" color="-exact-secondary-label"
+              button press=saveOne testId="save-one"
+                text "Save APNG…"
+          else
+            column flex=1 min-height=100 justify-content="center" align-items="center" border-radius=8 background-color="-exact-secondary-background"
+              text (activeId == "" ? "Your sticker preview will appear here." : `${activeLabel}…`) testId="preview-placeholder" font-size=13 color="-exact-secondary-label"
+      if notice != ""
+        text notice testId="notice" font-size=13 color="-exact-secondary-label"

@@ -1,0 +1,12 @@
+{
+  "name": "thestickerator",
+  "private": true,
+  "scripts": {
+    "build": "bun exact.mjs mac --link plan",
+    "start": "bun exact.mjs mac --link plan --run",
+    "test": "bun test tests/sticker.test.ts"
+  },
+  "dependencies": {
+    "@exact/child-process": "file:.exact/checkout/packages/child-process"
+  }
+}

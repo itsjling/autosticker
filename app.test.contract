@@ -7,6 +7,15 @@ test "start with the import controls" on macos
   expect tree has "instagram-link"
   expect tree has "browse"
 
+test "choosing two files creates separate sticker jobs" on macos
+  clock data
+  clock +5
+  tap "browse"
+  pick "file-input" "assets/app-icon.png" "assets/orange-sticker.png"
+  expect state jobs.0.name == "app-icon.png"
+  expect state jobs.1.name == "orange-sticker.png"
+  expect state sequence == 2
+
 test "leave the Instagram field when clicking the background" on macos
   clock data
   clock +5

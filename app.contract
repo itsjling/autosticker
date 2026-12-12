@@ -82,6 +82,7 @@ shape JobUpdate
 fn emptyPreview(): Preview = Preview(path="", poster="", aspect=1, filmstrip="", error="")
 fn newJob(id: string, name: string, source: string, isLink: bool): Job = Job(id=id, name=name, source=source, isLink=isLink, bucket="", state="queued", duration=0, still=false, preview="", file="", bytes=0, width=0, length=0, error="", attempt=1, generation=0, deadline=0, start=0, clipLength=0, trimPreview=emptyPreview())
 fn importJob(id: number, session: string, name: string, source: string, isLink: bool): Job = Job(newJob(`input-${id}`, name, source, isLink), bucket=`${session}-${id}`)
+fn pickedName(path: string): string = match path.split("/").at(-1) { case some(name) => name, case none => "File" }
 fn mediaJob(m: MediaItem, id: string): Job = Job(newJob(id, m.name, m.path, false), bucket=m.bucket, state="queued-media", duration=m.duration, still=m.still, clipLength=min(3, m.duration))
 fn jobKey(j: Job): string = `${j.id}:${j.state}:${j.attempt}:${j.generation}:${j.deadline}`
 fn jobProgress(j: Job, updates: JobUpdate[]): number = match updates.filter(update => update.key == jobKey(j)).at(0) { case some(update) => update.percent, case none => -1 }
@@ -186,23 +187,25 @@ component Autosticker
   action dropped(event: DragEvent)
     overDrop = false
     blur("instagram-link")
-    if libraryLoaded and event.files.length > 0
-      jobs = jobs.concat(event.files.map((f, i) => importJob(sequence + i, session, f.name, f.path, false)))
-      showJob(`input-${sequence}`, 0)
-      sequence = sequence + event.files.length
+    enqueueImports(event.files.map((file, index) => importJob(sequence + index, session, file.name, file.path, false)))
   action dragOver
     overDrop = true
   action dragLeave
     overDrop = false
-  action filePicked(path)
-    let name = match path.split("/").at(-1) { case some(value) => value, case none => "File" }
-    if replacementId == ""
-      jobs = jobs.concat([importJob(sequence, session, name, path, false)])
+  action enqueueImports(imports: Job[])
+    if libraryLoaded and imports.length > 0
+      jobs = jobs.concat(imports)
       showJob(`input-${sequence}`, 0)
-      sequence = sequence + 1
-    else
+      sequence = sequence + imports.length
+  action filePicked(value)
+    let paths = value.split("\n").filter(path => path != "")
+    let picked = paths.map((path, index) => importJob(sequence + index, session, pickedName(path), path, false))
+    if replacementId == ""
+      enqueueImports(picked)
+    else if picked.length > 0
+      let replacement = match picked.at(0) { case some(job) => job, case none => newJob("", "", "", false) }
       removedJobs = removedJobs.concat(jobs.filter(j => j.id == replacementId))
-      jobs = jobs.map(j => j.id == replacementId ? Job(importJob(sequence, session, name, path, false), id=j.id) : j)
+      jobs = jobs.map(j => j.id == replacementId ? Job(replacement, id=j.id) : j)
       replacementId = ""
       sequence = sequence + 1
   action browse

@@ -69,6 +69,11 @@ shape BatchSave
   text: string
   ok: bool
 
+shape EncodeSettings
+  size: number
+  fps: number
+  colors: number
+
 shape JobUpdate
   key: string
   percent: number
@@ -78,15 +83,22 @@ shape JobUpdate
   items: MediaItem[]
   preview: Preview
   sticker: Sticker
+  encoding: EncodeSettings
 
 fn emptyPreview(): Preview = Preview(path="", poster="", aspect=1, filmstrip="", error="")
+fn emptyEncoding(): EncodeSettings = EncodeSettings(size=0, fps=0, colors=0)
 fn newJob(id: string, name: string, source: string, isLink: bool): Job = Job(id=id, name=name, source=source, isLink=isLink, bucket="", state="queued", duration=0, still=false, preview="", file="", bytes=0, width=0, length=0, error="", attempt=1, generation=0, deadline=0, start=0, clipLength=0, trimPreview=emptyPreview())
 fn importJob(id: number, session: string, name: string, source: string, isLink: bool): Job = Job(newJob(`input-${id}`, name, source, isLink), bucket=`${session}-${id}`)
 fn pickedName(path: string): string = match path.split("/").at(-1) { case some(name) => name, case none => "File" }
 fn mediaJob(m: MediaItem, id: string): Job = Job(newJob(id, m.name, m.path, false), bucket=m.bucket, state="queued-media", duration=m.duration, still=m.still, clipLength=min(3, m.duration))
 fn jobKey(j: Job): string = `${j.id}:${j.state}:${j.attempt}:${j.generation}:${j.deadline}`
-fn jobProgress(j: Job, updates: JobUpdate[]): number = match updates.filter(update => update.key == jobKey(j)).at(0) { case some(update) => update.percent, case none => -1 }
-fn jobLabel(j: Job): string = j.state == "reading" ? (j.isLink ? "Downloading…" : "Reading…") : j.state == "trim" ? `Choose clip · ${seconds(j.duration)}` : j.state == "preparing" ? "Preparing preview…" : j.state == "filmstrip" ? "Building filmstrip…" : j.state == "checking" ? "Checking sticker…" : j.state == "encoding" ? `Converting · Pass ${j.attempt}` : j.state == "paused" ? "Paused" : j.state == "ready" ? `Ready · ${kilobytes(j.bytes)}` : j.state == "failed" ? j.error : "Queued"
+fn jobUpdate(j: Job, updates: JobUpdate[]): option<JobUpdate> = updates.filter(update => update.key == jobKey(j)).at(0)
+fn jobProgress(j: Job, updates: JobUpdate[]): number = match jobUpdate(j, updates) { case some(update) => update.percent, case none => -1 }
+fn jobEncoding(j: Job, updates: JobUpdate[]): EncodeSettings = match jobUpdate(j, updates) { case some(update) => update.encoding, case none => emptyEncoding() }
+fn paletteLabel(colors: number): string = colors == 0 ? "No palette cap" : `${colors}-color cap`
+fn encodingLabel(attempt: number, encoding: EncodeSettings, separator: string): string =
+  encoding.size == 0 ? `(${attempt}) Trying…` : `(${attempt}) Trying ${encoding.size} × ${encoding.size} · ${encoding.fps} fps${separator}${paletteLabel(encoding.colors)}`
+fn jobLabel(j: Job, updates: JobUpdate[], separator: string): string = j.state == "reading" ? (j.isLink ? "Downloading…" : "Reading…") : j.state == "trim" ? `Choose clip · ${seconds(j.duration)}` : j.state == "preparing" ? "Preparing preview…" : j.state == "filmstrip" ? "Building filmstrip…" : j.state == "checking" ? "Checking sticker…" : j.state == "encoding" ? encodingLabel(j.attempt, jobEncoding(j, updates), separator) : j.state == "paused" ? "Paused" : j.state == "ready" ? `Ready · ${kilobytes(j.bytes)}` : j.state == "failed" ? j.error : "Queued"
 fn seconds(value: number): string = `${formatNumber(value, "decimal", 2)} s`
 fn kilobytes(bytes: number): string = `${round(bytes / 1000)} KB`
 fn percent(fraction: number): string = `${min(100, max(0, fraction * 100))}%`
@@ -125,6 +137,7 @@ component Autosticker
 
   derive next = match jobs.filter(j => j.state == "queued" or j.state == "queued-media" or j.state == "queued-clip" or j.state == "queued-preview").at(0) { case some(j) => j, case none => newJob("", "", "", false) }
   derive selected = match jobs.filter(j => j.id == selectedId).at(0) { case some(j) => j, case none => newJob("", "", "", false) }
+  derive selectedLabel = jobLabel(selected, updates, " · ")
   derive running = jobs.filter(j => j.deadline != 0)
   derive finished = updates.filter(update => update.done)
   derive completed = match finished.at(0) { case some(update) => update.key, case none => "" }
@@ -255,7 +268,7 @@ component Autosticker
     after(1, finishJob)
   action finishJob
     let job = match running.filter(j => jobKey(j) == completed).at(0) { case some(j) => j, case none => newJob("", "", "", false) }
-    let reply = match finished.at(0) { case some(update) => update, case none => JobUpdate(key="", percent=-1, done=false, error="", url="", items=[], preview=emptyPreview(), sticker=Sticker(file="", preview="", bytes=0, width=0, duration=0, retry=false, error="")) }
+    let reply = match finished.at(0) { case some(update) => update, case none => JobUpdate(key="", percent=-1, done=false, error="", url="", items=[], preview=emptyPreview(), sticker=Sticker(file="", preview="", bytes=0, width=0, duration=0, retry=false, error=""), encoding=emptyEncoding()) }
     if job.id != "" and reply.key == jobKey(job)
       if reply.error != ""
         failJob(job, reply.error, reply.url)
@@ -519,9 +532,9 @@ component Autosticker
                             image (job.state == "failed" ? "symbol:sf/exclamationmark.triangle" : job.isLink ? "symbol:link" : "symbol:sf/doc") alt="" aria-hidden=true width=17 height=17 color=(job.state == "failed" ? "-exact-system-red" : "-exact-secondary-label")
                         column flex=1 min-width=0 gap=3 align-items="flex-start"
                           text job.name width="100%" line-clamp=1 font-size=13 font-weight=650 text-align="left" color=(selectedIds.includes(job.id) and not creating ? "sticker.accent-text" : "-exact-label")
-                          text jobLabel(job) width="100%" line-clamp=1 testId=`status-${job.id}` font-size=11 text-align="left" color=(job.state == "ready" ? "sticker.ready" : job.state == "failed" ? "-exact-system-red" : "-exact-secondary-label")
+                          text jobLabel(job, updates, "\n") width="100%" white-space=(job.state == "encoding" ? "pre-line" : "nowrap") testId=`status-${job.id}` font-size=11 text-align="left" color=(job.state == "ready" ? "sticker.ready" : job.state == "failed" ? "-exact-system-red" : "-exact-secondary-label")
                           if job.deadline != 0
-                            ProgressBar(label=jobLabel(job), amount=jobProgress(job, updates), id=`progress-${job.id}`)
+                            ProgressBar(label=jobLabel(job, updates, " · "), amount=jobProgress(job, updates), id=`progress-${job.id}`)
                         if job.state == "ready"
                           image "symbol:checkmark" alt="" aria-hidden=true width=12 height=12 flex-shrink=0 color="sticker.ready"
 
@@ -605,10 +618,10 @@ component Autosticker
                 else
                   column flex=1 min-height=0 align-items="center" justify-content="center" gap=12 padding=22
                     text selected.name role="heading" aria-level=1 font-size=18 font-weight=650 text-align="center"
-                    text jobLabel(selected) testId="preview-placeholder" role="status" font-size=13 color=(selected.state == "failed" ? "-exact-system-red" : "-exact-secondary-label") text-align="center"
+                    text selectedLabel testId="preview-placeholder" role="status" font-size=13 color=(selected.state == "failed" ? "-exact-system-red" : "-exact-secondary-label") text-align="center"
                     if selected.deadline != 0
                       column width="100%" max-width="23rem"
-                        ProgressBar(label=jobLabel(selected), amount=jobProgress(selected, updates), id="conversion-progress")
+                        ProgressBar(label=selectedLabel, amount=jobProgress(selected, updates), id="conversion-progress")
                     if selected.deadline != 0 or selected.state == "queued" or selected.state == "queued-media" or selected.state == "queued-clip" or selected.state == "queued-preview"
                       button class=Outlined press=cancelProcessing testId="cancel-processing"
                         text "Cancel"

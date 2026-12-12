@@ -259,6 +259,7 @@ export function stickerPass(media: Media, file: string, clip: Clip, attempt: num
     filter += `,split[frames][palette_input];[palette_input]palettegen=max_colors=${colors}[palette];[frames][palette]paletteuse=dither=bayer`;
   }
   return {
+    encoding: { size, fps: frameRate, colors },
     args: [
       ...decoder(media.path, clip.start), "-vf", filter,
       "-r", String(frameRate), "-frames:v", String(frames), "-compression_level", "9",

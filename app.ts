@@ -23,6 +23,7 @@ function jobUpdate(key: string): JobUpdate {
     key, done: true, percent: -1, error: "", url: "", items: [],
     preview: { path: "", poster: "", aspect: 1, filmstrip: "", error: "" },
     sticker: { file: "", preview: "", bytes: 0, width: 0, duration: 0, retry: false, error: "" },
+    encoding: { size: 0, fps: 0, colors: 0 },
   };
 }
 
@@ -213,7 +214,7 @@ async function runMedia(job: Job, update: JobUpdate): Promise<JobUpdate> {
   const media: Media = { path, name, duration, still };
   const clip = clipFor(media, { start, duration: clipLength });
   const pass = stickerPass(media, stickerFilename(outputName(job)), clip, attempt);
-  return streamFFmpeg(target, dir, pass.args, pass.progress, update);
+  return streamFFmpeg(target, dir, pass.args, pass.progress, { ...update, encoding: pass.encoding });
 }
 
 async function finishPreview(media: Job, storage: Storage) {

@@ -1,5 +1,5 @@
 {
-  "name": "thestickerator",
+  "name": "autosticker",
   "private": true,
   "scripts": {
     "build": "bun exact.mjs mac --link plan",

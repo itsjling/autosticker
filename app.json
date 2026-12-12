@@ -16,13 +16,13 @@
     }
   },
   "$schema": ".exact/checkout/scripts/app.schema.json",
-  "name": "Thestickerator",
-  "short_name": "Thestickerator",
-  "id": "com.bene.thestickerator",
+  "name": "autosticker",
+  "short_name": "autosticker",
+  "id": "com.jling.autosticker",
   "start_url": "/",
   "display": "standalone",
   "app": {
-    "id": "com.bene.thestickerator",
-    "name": "Thestickerator"
+    "id": "com.jling.autosticker",
+    "name": "autosticker"
   }
 }

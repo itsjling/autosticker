@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "thestickerator",
+      "name": "autosticker",
       "dependencies": {
         "@exact/child-process": "file:.exact/checkout/packages/child-process",
       },

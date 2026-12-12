@@ -51,7 +51,7 @@ fn mediaJob(m: MediaItem): Job = Job(id=m.id, name=m.name, source=m.path, isLink
 fn failedJob(job: Job, error: string, url: string): Job = Job(id=job.id, name=job.name, source=url, isLink=job.isLink, bucket=job.bucket, state="failed", duration=job.duration, still=job.still, preview="", file="", bytes=0, width=0, length=0, error=error)
 fn seconds(value: number): string = `${round(value * 100) / 100} s`
 
-component Thestickerator
+component Autosticker
   state jobs: Job[] = []
   state sequence = 0
   state activeId = ""

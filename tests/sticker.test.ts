@@ -26,7 +26,7 @@ const workspace: Workspace = {
 };
 
 beforeAll(async () => {
-  dir = await mkdtemp(join(tmpdir(), "thestickerator-test-"));
+  dir = await mkdtemp(join(tmpdir(), "autosticker-test-"));
   await run("ffmpeg", [
     "-v", "error", "-f", "lavfi", "-i", "color=red:s=320x180:r=25:d=2",
     "-f", "lavfi", "-i", "color=blue:s=320x180:r=25:d=3",

@@ -15,20 +15,12 @@ fs.read doc:/
 fs.write doc:/
 fs.read ${ROOT}
 fs.write ${ROOT}
-process.spawn path:ffmpeg
-process.spawn path:ffprobe
+process.spawn bundle:/Helpers/media/ffmpeg
+process.spawn bundle:/Helpers/media/ffprobe
 process.spawn path:gallery-dl
-process.spawn /opt/homebrew/bin/ffmpeg
-process.spawn /opt/homebrew/bin/ffprobe
 process.spawn /opt/homebrew/bin/gallery-dl
-process.spawn /usr/local/bin/ffmpeg
-process.spawn /usr/local/bin/ffprobe
 process.spawn /usr/local/bin/gallery-dl
-process.spawn /opt/local/bin/ffmpeg
-process.spawn /opt/local/bin/ffprobe
 process.spawn /opt/local/bin/gallery-dl
-process.spawn home:/.local/bin/ffmpeg
-process.spawn home:/.local/bin/ffprobe
 process.spawn home:/.local/bin/gallery-dl
 `;
 
@@ -43,7 +35,7 @@ async function findTool(tool: Process): Promise<string> {
   }
   throw new Error(tool === "gallery-dl"
     ? "Couldn’t find gallery-dl. You can still add a local copy."
-    : `Couldn’t find ${tool}. Check that FFmpeg and ffprobe are both installed.`);
+    : "This copy of autosticker is missing its media tools. Reinstall autosticker.");
 }
 
 function jobFolder(bucket: string): string {

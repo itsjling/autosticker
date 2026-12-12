@@ -130,7 +130,7 @@ function decoder(path: string, start: number): string[] {
   return [
     "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
     "-protocol_whitelist", "file,pipe",
-    "-ss", String(start), "-i", path,
+    ...(start > 0 ? ["-ss", String(start)] : []), "-i", path,
     "-map", "0:V:0", "-an", "-map_metadata", "-1",
   ];
 }

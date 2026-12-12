@@ -43,7 +43,7 @@
     {
       "label": "app: run on macOS",
       "type": "shell",
-      "command": "bun exact.mjs mac --run",
+      "command": "bun run start",
       "problemMatcher": [
         "$exact-contract",
         "$rustc"

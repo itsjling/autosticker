@@ -41,6 +41,7 @@ async function release() {
   const output = resolve(dist, filename);
   if (existsSync(output)) throw new Error(`A release already exists at ${output}. Use a new build number.`);
 
+  run(["sh", "scripts/prepare-media-tools.sh"]);
   const buildLog = run([process.execPath, "exact.mjs", "mac", "--distribution", "--unsigned", "--json"], {
     capture: true,
     env: {

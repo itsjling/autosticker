@@ -2,6 +2,10 @@
   "host": {
     "macos": {
       "minimumOS": "14.0",
+      "resources": [
+        { "from": "media-tools/bin", "to": "Helpers/media" },
+        { "from": "media-tools/licenses", "to": "Resources/MediaTools" }
+      ],
       "window": {
         "width": 900,
         "height": 700,

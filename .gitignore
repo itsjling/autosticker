@@ -5,4 +5,5 @@
 /node_modules/
 /app.contract.d.ts
 /.exact/
+/media-tools/
 /.env.local

@@ -2,15 +2,15 @@
 
 autosticker converts images and videos to looping Signal stickers on macOS. Every export is a square APNG under 300,000 bytes and at most three seconds long.
 
-## Run on macOS
+## Install on macOS
 
-Use Bun 1.4.2 or newer, Rust 1.100.1, Xcode with a macOS SDK of 26 or newer, and Swift 6.4 or newer. Install the media tools with Homebrew.
+Download the DMG from [GitHub Releases](https://github.com/itsjling/autosticker/releases). Open it and drag **autosticker** into **Applications**. The app includes FFmpeg and ffprobe for converting local files.
 
-```sh
-brew install ffmpeg gallery-dl
-```
+Instagram links use the optional `gallery-dl` tool (`brew install gallery-dl`). If Instagram requires a login, open the post and add a local copy.
 
-The app checks your login shell's PATH and common install locations, including Homebrew. Use FFmpeg 9 or newer for animated WebP. The Instagram field uses `gallery-dl` and may fail when Instagram requires a login. When that happens, open the post and add a local copy.
+## Build on macOS
+
+Use Bun 1.4.2 or newer, Rust 1.100.1, Xcode with a macOS SDK of 26 or newer, Swift 6.4 or newer, and `pkg-config` (`brew install pkg-config`). The build compiles the bundled media tools from pinned FFmpeg and libwebp sources.
 
 Clone Expo Exact and check out the commit recorded in `exact.mjs`.
 
@@ -22,6 +22,8 @@ EXACT=../exact bun run start
 ```
 
 If you installed Swift as a separate toolchain, prefix the build command with `TOOLCHAINS=swift`. Exact recommends about 20 GB of free disk space for a cold native build.
+
+Run `bun run prepare:media` before invoking Exact's native build commands directly.
 
 ## Sign and release a macOS build
 
@@ -45,7 +47,7 @@ Use your profile name or omit `ASC_PROFILE` to use the default. If the keychain 
 
 The script builds for the Mac's architecture, signs the app and disk image, submits the disk image to Apple, staples the ticket, and checks Gatekeeper. Find the finished DMG in `target/dist/`. If Apple rejects the submission, inspect it with `asc notarization log --id SUBMISSION_ID --fetch`.
 
-Before publishing, download the DMG on another Mac and test app launch, conversion, and export. Include `brew install ffmpeg` in the release notes. Add `brew install gallery-dl` for users who want Instagram imports.
+Attach `.exact/ffmpeg-packaging/autosticker-media-tools-source.tar` with the DMG. The archive contains the FFmpeg and libwebp sources, license notices, and the build script. Before publishing, test app launch, conversion, and export on another Mac.
 
 ## Use the app
 
@@ -55,4 +57,4 @@ Drop files on the window or use **Choose Files…**. For a clip over three secon
 
 `src/sticker.ts` owns media import, clip validation, preview generation, compression, and APNG checks. It takes a `Workspace` for file access, subprocesses, and progress events. A CLI or MCP client can supply that interface and call the same functions. `app.ts` binds the interface to Exact and connects the output to the Mac file pickers.
 
-Run `bun test` for end-to-end media checks with FFmpeg. To run the window checks against the app you built, set `EXACT_MAC_BIN` to `Contents/MacOS/autosticker` inside the app bundle, then run `bun exact.mjs test macos`.
+Install FFmpeg on the test machine (`brew install ffmpeg`) and run `bun test` for end-to-end media checks. To run the window checks against the app you built, set `EXACT_MAC_BIN` to `Contents/MacOS/autosticker` inside the app bundle, then run `bun exact.mjs test macos`.

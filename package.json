@@ -2,8 +2,9 @@
   "name": "autosticker",
   "private": true,
   "scripts": {
-    "build": "bun exact.mjs mac --link plan",
-    "start": "bun exact.mjs mac --link plan --run",
+    "prepare:media": "sh scripts/prepare-media-tools.sh",
+    "build": "bun run prepare:media && bun exact.mjs mac --link plan",
+    "start": "bun run prepare:media && bun exact.mjs mac --link plan --run",
     "release:mac": "bun scripts/release-mac.mjs",
     "test": "bun test tests/sticker.test.ts"
   },

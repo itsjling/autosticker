@@ -26,6 +26,9 @@ shape Library
   nextId: number
   error: string
 
+shape Features
+  instagramImport: bool
+
 shape LibrarySave
   jobs: Job[]
   removed: Job[]
@@ -61,6 +64,10 @@ shape ExportItem
 
 shape Message
   text: string
+
+shape BatchSave
+  text: string
+  ok: bool
 
 shape JobUpdate
   key: string
@@ -98,7 +105,9 @@ component Autosticker
   state selectedId = ""
   state creating = true
   state url = ""
-  state notice = ""
+  state saveError = ""
+  state toast = ""
+  state toastRevision = 0
   state overDrop = false
   state replacementId = ""
   state exporting = false
@@ -118,7 +127,9 @@ component Autosticker
   derive running = jobs.filter(j => j.deadline != 0)
   derive finished = updates.filter(update => update.done)
   derive completed = match finished.at(0) { case some(update) => update.key, case none => "" }
+  derive sidebarJobs = sortBy(jobs, (j, index) => index, "desc")
   derive selectedReady = jobs.filter(j => selectedIds.includes(j.id) and j.state == "ready")
+  derive saving = exporting or pending(batch)
   derive libraryDirty = jobs != savedJobs or removedJobs.length != 0
   derive start = selected.start
   derive clipLength = selected.clipLength
@@ -126,11 +137,21 @@ component Autosticker
   derive trimPreview = selected.trimPreview
   derive previewError = playbackError == "" ? trimPreview.error : playbackError
   derive playerWidth = min(previewWidth, previewHeight * trimPreview.aspect)
+  resource features = buildFeatures() as shape Features else empty(instagramImport=false)
   resource library = readLibrary() as shape Library else empty(jobs=[], session="", nextId=0, error="") transient
   resource updates = processJob(job, jobKey(job)) for job in running key=jobKey(job) as shape JobUpdate
   resource suggested = saveName(selected.name) when selected.state == "ready" as shape Message else empty(text="sticker.apng")
-  mutation batch as shape Message then didSaveBatch
+  mutation batch as shape BatchSave then didSaveBatch
   mutation history as shape LibrarySave queue then didSaveLibrary
+
+  task dismissToast when toast != "" key=toastRevision
+    after(3000, clearToast)
+  action clearToast
+    toast = ""
+  action showToast(message: string)
+    saveError = ""
+    toast = message
+    toastRevision = toastRevision + 1
 
   task loadHistory when not libraryLoaded and library.session != "" and library.error == "" key=library.session
     after(1, loadHistory)
@@ -158,9 +179,10 @@ component Autosticker
 
 
   action dismissLinkFocus(event: PointerEvent)
-    let field = frame("instagram-link")
-    if event.button == 0 and (field.unavailable or event.clientX < field.x or event.clientX >= field.x + field.width or event.clientY < field.y or event.clientY >= field.y + field.height)
-      blur("instagram-link")
+    if features.instagramImport and event.button == 0
+      let field = frame("instagram-link")
+      if field.unavailable or event.clientX < field.x or event.clientX >= field.x + field.width or event.clientY < field.y or event.clientY >= field.y + field.height
+        blur("instagram-link")
   action dropped(event: DragEvent)
     overDrop = false
     blur("instagram-link")
@@ -190,12 +212,13 @@ component Autosticker
     replacementId = id
     showOpenFilePicker("file-input")
   action retryLink(job: Job)
-    removedJobs = removedJobs.concat([job])
-    jobs = jobs.map(j => j.id == job.id ? Job(importJob(sequence, session, "Instagram", job.source, true), id=j.id) : j)
-    sequence = sequence + 1
-  action askDelete
-    if selectedIds.length > 0 and not exporting and not pending(batch)
-      deleteIds = selectedIds
+    if features.instagramImport
+      removedJobs = removedJobs.concat([job])
+      jobs = jobs.map(j => j.id == job.id ? Job(importJob(sequence, session, "Instagram", job.source, true), id=j.id) : j)
+      sequence = sequence + 1
+  action askDelete(ids: string[])
+    if ids.length > 0 and not saving
+      deleteIds = ids
       showModal("delete-stickers")
   action deleteSelection
     removeJobs(deleteIds)
@@ -206,19 +229,18 @@ component Autosticker
     jobs = remaining
     removedJobs = removedJobs.concat(removed)
     if ids.includes(selectedId)
-      let nextSelected = match remaining.at(0) { case some(j) => j, case none => newJob("", "", "", false) }
+      let nextSelected = match remaining.at(-1) { case some(j) => j, case none => newJob("", "", "", false) }
       showJob(nextSelected.id, nextSelected.start)
     else
       selectedIds = selectedIds.filter(id => not ids.includes(id))
   action editURL(value: string)
     url = value
   action addLink
-    if url.trim() != ""
+    if features.instagramImport and url.trim() != ""
       jobs = jobs.concat([importJob(sequence, session, "Instagram", url.trim(), true)])
       showJob(`input-${sequence}`, 0)
       sequence = sequence + 1
       url = ""
-      notice = ""
 
   task queue when next.id != "" and running.length < 2 key=next.id
     after(1, work)
@@ -373,10 +395,11 @@ component Autosticker
 
   action select(id: string, event: MouseEvent)
     let job = match jobs.filter(j => j.id == id).at(0) { case some(j) => j, case none => newJob("", "", "", false) }
-    let anchor = jobs.map(j => j.id).indexOf(selectionAnchor)
+    let orderedIds = sidebarJobs.map(j => j.id)
+    let anchor = orderedIds.indexOf(selectionAnchor)
     if event.shiftKey and anchor >= 0
-      let index = jobs.map(j => j.id).indexOf(id)
-      let range = jobs.slice(min(anchor, index), max(anchor, index) + 1).map(j => j.id)
+      let index = orderedIds.indexOf(id)
+      let range = orderedIds.slice(min(anchor, index), max(anchor, index) + 1)
       selectedIds = event.metaKey ? selectedIds.concat(range.filter(item => not selectedIds.includes(item))) : range
       showDetail(id, job.start)
     else if event.metaKey
@@ -420,13 +443,13 @@ component Autosticker
   action toggleSticker
     stickerPlaying = not stickerPlaying
   action saveOne
-    if selected.state == "ready" and selected.file != ""
+    if selected.state == "ready" and selected.file != "" and not saving
       saveFile("saved-file", selected.file, suggested.text, startIn="downloads")
   action fileSaved(value)
     if value != ""
-      notice = "Sticker saved."
-  action downloadSelection
-    if selectedReady.length > 0 and not exporting
+      showToast("Saved 1 sticker.")
+  action saveSelection
+    if selectedReady.length > 0 and not saving
       if selectedReady.length == 1 and selectedIds.length == 1 and selected.state == "ready"
         saveOne()
       else
@@ -435,15 +458,18 @@ component Autosticker
   action folderPicked(folder)
     if folder != "" and exportEntries.length != 0
       exporting = true
-      notice = "Saving stickers…"
+      saveError = ""
       send batch = exportBatch(folder, exportEntries)
     exportEntries = []
   action didSaveBatch(result)
     exporting = false
-    notice = result.text
+    if result.ok
+      showToast(result.text)
+    else
+      saveError = result.text
 
   view
-    column testId="root" width="100%" height="100%" tabindex=-1 autofocus=true beforeunload=flushHistory keycapture=handleEscape pointerdown=dismissLinkFocus drop=dropped dropAccept="files" dragenter=dragOver dragleave=dragLeave background-color="-exact-background" color="-exact-label"
+    column testId="root" position="relative" width="100%" height="100%" tabindex=-1 autofocus=true beforeunload=flushHistory keycapture=handleEscape pointerdown=dismissLinkFocus drop=dropped dropAccept="files" dragenter=dragOver dragleave=dragLeave background-color="-exact-background" color="-exact-label"
       input id="file-input" display="none" change=filePicked
       input id="saved-file" display="none" change=fileSaved
       input id="folder-input" display="none" change=folderPicked
@@ -467,12 +493,12 @@ component Autosticker
                 text "Stickers" testId="stickers-heading" role="heading" aria-level=2 font-size=14 font-weight=700
                 text formatNumber(jobs.length, "decimal") font-size=12 color="-exact-secondary-label" font-variant-numeric="tabular-nums"
               row gap=7 padding="0px 10px 8px"
-                button class=Outlined press=downloadSelection disabled=(creating or selectedReady.length == 0 or exporting) testId="download-selected" min-height=23 padding="2px 7px"
-                  text "Download"
-                button class=Quiet press=askDelete disabled=(creating or selectedIds.length == 0 or exporting or pending(batch)) testId="delete-selected"
-                  text "Delete"
-              if notice != ""
-                text notice testId="notice" role="status" font-size=11 color="-exact-secondary-label" padding="0px 12px 6px"
+                button class=Quiet press=saveSelection disabled=(creating or selectedReady.length == 0 or saving) testId="save-selected"
+                  text (saving ? "Saving…" : selectedIds.length > 1 ? `Save ${selectedReady.length}` : "Save")
+                button class=Quiet press=askDelete(selectedIds) disabled=(creating or selectedIds.length == 0 or saving) testId="delete-selected"
+                  text (selectedIds.length > 1 ? `Delete ${selectedIds.length}` : "Delete") color="-exact-system-red"
+              if saveError != ""
+                text saveError testId="save-error" role="status" font-size=11 color="-exact-system-red" padding="0px 12px 6px"
               if historyError != ""
                 column gap=4 padding="0px 12px 6px"
                   text historyError role="status" font-size=11 color="-exact-system-red"
@@ -480,7 +506,7 @@ component Autosticker
                     text "Retry Save"
               scroll flex=1 min-height=0 testId="queue"
                 column gap=3 padding="0px 8px 10px"
-                  for job in jobs key=job.id
+                  for job in sidebarJobs key=job.id
                     button class=FileButton press=select(job.id) testId=`job-${job.id}` aria-label=job.name aria-pressed=(selectedIds.includes(job.id) and not creating)
                       row min-width=0 flex=1 gap=9 align-items="center"
                         if job.state == "ready" or job.trimPreview.poster != ""
@@ -498,7 +524,7 @@ component Autosticker
 
           column flex=1 min-width=0 min-height=0
             if creating
-              NewSticker(overDrop=overDrop, url=url, chooseFiles=browse, editLink=editURL, importLink=addLink, cancel=cancelNewSticker)
+              NewSticker(overDrop=overDrop, instagramImport=features.instagramImport, url=url, chooseFiles=browse, editLink=editURL, importLink=addLink, cancel=cancelNewSticker)
             else if selected.id == ""
               column flex=1 min-height=0 align-items="center" justify-content="center" padding=22
                 text "No stickers yet" role="heading" aria-level=1 font-size=19 font-weight=650
@@ -568,9 +594,11 @@ component Autosticker
                       text `${seconds(selected.length)} loop · ${selected.width} × ${selected.width} · APNG · ${kilobytes(selected.bytes)}` testId="sticker-stats" font-size=12 font-variant-numeric="tabular-nums" color="-exact-secondary-label" text-align="center"
                     if not selected.still and selected.preview == ""
                       text "Playback is unavailable. You can still save the sticker." font-size=11 color="-exact-secondary-label" text-align="center"
-                    button class=Outlined press=saveOne testId="save-one"
-                      image "symbol:sf/arrow.down.to.line" alt="" aria-hidden=true width=14 height=14
-                      text "Save As…"
+                    row gap=8 align-items="center"
+                      button class=Outlined press=saveOne disabled=saving testId="save-one"
+                        text "Save"
+                      button class=Outlined press=askDelete([selectedId]) disabled=saving testId="delete-one"
+                        text "Delete" color="-exact-system-red"
                 else
                   column flex=1 min-height=0 align-items="center" justify-content="center" gap=12 padding=22
                     text selected.name role="heading" aria-level=1 font-size=18 font-weight=650 text-align="center"
@@ -588,13 +616,20 @@ component Autosticker
                       if not selected.isLink
                         button class=Outlined press=replaceFile(selected.id) testId=`replace-${selected.id}`
                           text "Replace File…"
-                      else if selected.source != ""
-                        button class=Outlined press=retryLink(selected)
-                          text "Try Again"
-                        link href=selected.source target="_blank"
-                          text "Open in Instagram" font-size=12
-      dialog id="delete-stickers" role="alertdialog" aria-label="Delete Stickers?"
-        text "Remove the selected stickers and their files from this library?"
+                      else
+                        button class=Outlined press=replaceFile(selected.id) testId=`replace-${selected.id}`
+                          text "Choose Local File…"
+                        if features.instagramImport and selected.source != ""
+                          button class=Quiet press=retryLink(selected)
+                            text "Try Again"
+                          link href=selected.source target="_blank"
+                            text "Open in Instagram" font-size=12
+      if toast != ""
+        row position="absolute" right=20 bottom=20 gap=8 align-items="center" padding="9px 13px" border-radius=9 border="1px solid -exact-separator" background-color="-exact-secondary-background" pointer-events="none"
+          image "symbol:checkmark" alt="" aria-hidden=true width=12 height=12 color="sticker.ready"
+          text toast testId="save-toast" role="status" font-size=12 font-weight=610
+      dialog id="delete-stickers" role="alertdialog" aria-label=(deleteIds.length == 1 ? "Delete Sticker?" : "Delete Stickers?")
+        text (deleteIds.length == 1 ? "Remove this sticker and its files from the library?" : "Remove the selected stickers and their files from the library?")
         button press=deleteSelection destructive=true commandfor="delete-stickers" command="close" testId="confirm-delete"
           text "Delete"
         button commandfor="delete-stickers" command="close" testId="cancel-delete"
@@ -603,6 +638,7 @@ component Autosticker
 component NewSticker
   props
     overDrop: bool
+    instagramImport: bool
     url: string
     chooseFiles: action
     editLink: action
@@ -614,14 +650,15 @@ component NewSticker
         image "assets/orange-sticker.png" alt="" aria-hidden=true pointer-events="none" width=164 height=164 flex-shrink=1 min-height=48 object-fit="contain"
         text "Drop files here" testId="preview-placeholder" role="heading" aria-level=1 text-align="center" font-size=28 font-weight=730 letter-spacing=-0.7
         text "Turn images, GIFs and videos into looping stickers for Signal." font-size=14 color="-exact-secondary-label" text-align="center"
-        row testId="import-controls" width="100%" max-width="39rem" gap=9 align-items="center" margin-top=4
+        row testId="import-controls" width=(instagramImport ? "100%" : "auto") max-width="39rem" gap=9 align-items="center" margin-top=4
           button class=Primary press=chooseFiles testId="browse"
             image "symbol:sf/folder" alt="" aria-hidden=true width=14 height=14
             text "Choose Files…"
-          text "or" color="-exact-secondary-label" font-size=12
-          input id="instagram-link" testId="instagram-link" type="text" aria-label="Instagram post or Reel link" placeholder="Instagram link" value=url input=editLink submit=importLink flex=1 min-width=0 height=36
-          button class=Outlined press=importLink testId="add-link" disabled=(url.trim() == "")
-            text "Import Link"
+          if instagramImport
+            text "or" color="-exact-secondary-label" font-size=12
+            input id="instagram-link" testId="instagram-link" type="text" aria-label="Instagram post or Reel link" placeholder="Instagram link" value=url input=editLink submit=importLink flex=1 min-width=0 height=36
+            button class=Outlined press=importLink testId="add-link" disabled=(url.trim() == "")
+              text "Import Link"
       row width="100%" align-items="center" gap=10
         text "Square APNG  ·  Up to 3 seconds  ·  Under 300,000 bytes each" flex=1 min-width=0 font-size=12 color="-exact-secondary-label" text-align="center"
         button class=Outlined press=cancel testId="cancel-new-sticker" min-height=25 padding="2px 9px"

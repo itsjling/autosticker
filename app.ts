@@ -1,13 +1,17 @@
 import { execFile, execPath, processStatus, spawn } from "@exact/child-process";
 import type { Answer, Result, Sources, Storage } from "./app.contract.d.ts";
 import {
-  availableFilename, checkSticker, clipFor, ENCODE_PASSES, instagramURL, prepareMedia,
+  availableFilename, checkSticker, clipFor, ENCODE_PASSES, instagramURL, MissingInstagramDownloader, prepareMedia,
   progressPercent, STICKER_SIZE_ERROR, stickerFilename, stickerPass, trimPreviewArgs, validateSticker,
   type Media, type Process, type ProcessProgress, type Source, type Workspace,
 } from "./src/sticker.ts";
 
 const ROOT = "app:/data/stickers";
 const LIBRARY = "app:/data/sticker-library.json";
+const instagramImportFlag = import.meta.env.AUTOSTICKER_INSTAGRAM_IMPORT ?? "0";
+const buildTrust = import.meta.env.EXACT_UPDATE_TRUST ?? "development";
+const instagramImportEnabled = buildTrust === "development" && instagramImportFlag === "1";
+const instagramImportUnavailable = "Link import is unavailable. Choose a local file.";
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
 
@@ -36,6 +40,11 @@ process.spawn /opt/homebrew/bin/gallery-dl
 process.spawn /usr/local/bin/gallery-dl
 process.spawn /opt/local/bin/gallery-dl
 process.spawn home:/.local/bin/gallery-dl
+process.spawn home:/.local/bin/yt-dlp
+process.spawn path:yt-dlp
+process.spawn /opt/homebrew/bin/yt-dlp
+process.spawn /usr/local/bin/yt-dlp
+process.spawn /opt/local/bin/yt-dlp
 `;
 
 const spawnPrefix = "process.spawn ";
@@ -47,9 +56,8 @@ async function findTool(tool: Process): Promise<string> {
   for (const target of toolTargets) {
     if ((target === `path:${tool}` || target.endsWith(`/${tool}`)) && await execPath(target)) return target;
   }
-  throw new Error(tool === "gallery-dl"
-    ? "Couldn’t find gallery-dl. You can still add a local copy."
-    : "This copy of autosticker is missing its media tools. Reinstall autosticker.");
+  if (tool === "gallery-dl" || tool === "yt-dlp") throw new MissingInstagramDownloader(`Couldn’t find ${tool}.`);
+  throw new Error("This copy of autosticker is missing its media tools. Reinstall autosticker.");
 }
 
 function jobFolder(bucket: string): string {
@@ -78,6 +86,9 @@ async function ensureFolder(storage: Storage, path: string): Promise<void> {
 
 async function restoreJob(storage: Storage, job: Job): Promise<Job> {
   if (job.state === "ready" || job.state === "trim" || job.state === "failed") return job;
+  if (job.isLink && !instagramImportEnabled) {
+    return { ...job, state: "failed", deadline: 0, error: instagramImportUnavailable };
+  }
   if (job.trimPreview.path || job.trimPreview.error) return { ...job, state: "trim", deadline: 0 };
   if (job.isLink || job.still || job.duration > 0) return { ...job, state: "paused", deadline: 0 };
   const local = sourceFile(job.name);
@@ -164,11 +175,13 @@ async function prepareJob(job: Job, storage: Storage, update: JobUpdate): Promis
   const { source: uri, name, isLink } = job;
   let url = "";
   try {
-    if (isLink) url = instagramURL(uri);
+    if (isLink) {
+      if (!instagramImportEnabled) throw new Error(instagramImportUnavailable);
+      url = instagramURL(uri);
+    }
     if (!processStatus().available) throw new Error("Open the macOS app to convert stickers.");
     await findTool("ffmpeg");
     await findTool("ffprobe");
-    if (isLink) await findTool("gallery-dl");
     const bucket = job.bucket;
     await ensureFolder(storage, ROOT);
     await ensureFolder(storage, jobFolder(bucket));
@@ -268,6 +281,9 @@ async function finishSticker(media: Job, storage: Storage, empty: JobUpdate["sti
 }
 
 const sources: Sources = {
+  async buildFeatures() {
+    return { instagramImport: instagramImportEnabled };
+  },
   async readLibrary(_args, _store, storage) {
     const session = crypto.randomUUID();
     try {
@@ -332,9 +348,9 @@ const sources: Sources = {
         used.add(name.normalize("NFC").toLowerCase());
         saved++;
       }
-      return { text: `Saved ${saved} ${saved === 1 ? "sticker" : "stickers"}.` };
+      return { text: `Saved ${saved} ${saved === 1 ? "sticker" : "stickers"}.`, ok: true };
     } catch {
-      return { text: `Saved ${saved} of ${entries.length}. Check that you can write to the folder and try again.` };
+      return { text: `Saved ${saved} of ${entries.length}. Check that you can write to the folder and try again.`, ok: false };
     }
   },
   async saveName([name]) {

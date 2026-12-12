@@ -32,10 +32,12 @@
     "id": "com.jling.autosticker",
     "name": "autosticker"
   },
+  "env": ["AUTOSTICKER_INSTAGRAM_IMPORT", "EXACT_UPDATE_TRUST"],
   "variants": {
     "dev": {
       "idSuffix": ".dev",
-      "name": "autosticker Dev"
+      "name": "autosticker Dev",
+      "env": { "AUTOSTICKER_INSTAGRAM_IMPORT": "1" }
     }
   }
 }

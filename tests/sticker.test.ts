@@ -125,6 +125,36 @@ describe("sticker conversion", () => {
     expect(items.map(({ still, duration }) => [still, duration])).toEqual([[true, 0], [false, 5]]);
   });
 
+  test("uses yt-dlp when gallery-dl gets a 401 for a public Reel", async () => {
+    const url = "https://www.instagram.com/reel/DXcgsZEJKP2/";
+    const name = "reel-DXcgsZEJKP2.mp4";
+    const instagram: Workspace = {
+      ...workspace,
+      async run(tool, args) {
+        if (tool === "ffprobe") return run(tool, args);
+        expect(args.at(-1)).toBe(url);
+        if (tool === "gallery-dl") throw new Error("HttpError: '401 Unauthorized'");
+        expect(tool).toBe("yt-dlp");
+        await copyFile(join(dir, "split.mp4"), join(dir, name));
+        return "";
+      },
+    };
+    expect(await prepareMedia(instagram, { kind: "instagram", url })).toEqual([
+      { path: name, name, duration: 5, still: false },
+    ]);
+  });
+
+  test("reports a rate limit when neither download route returns the Reel", async () => {
+    const instagram: Workspace = {
+      ...workspace,
+      async run(tool) {
+        throw new Error(tool === "gallery-dl" ? "HttpError: '401 Unauthorized'" : "HTTP Error 429: Too Many Requests");
+      },
+    };
+    await expect(prepareMedia(instagram, { kind: "instagram", url: "https://instagram.com/reel/test/" }))
+      .rejects.toThrow("Instagram is limiting downloads right now.");
+  });
+
   test("keeps output names distinct on a case-insensitive destination", () => {
     expect(stickerFilename("Portrait.heic")).toBe("Portrait.apng");
     expect(stickerFilename("thegoat.APNG.apng")).toBe("thegoat.apng");

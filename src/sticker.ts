@@ -14,7 +14,8 @@ export type ProcessProgress =
 export type Clip = { start: number; duration: number };
 export type Media = { path: string; name: string; duration: number; still: boolean };
 export type Sticker = { file: string; width: number; duration: number; bytes: number };
-export type Process = "ffmpeg" | "ffprobe" | "gallery-dl";
+export type Process = "ffmpeg" | "ffprobe" | "gallery-dl" | "yt-dlp";
+export class MissingInstagramDownloader extends Error {}
 
 export interface Workspace {
   run(tool: Process, args: string[], progress?: ProcessProgress): Promise<string>;
@@ -90,29 +91,60 @@ export function inspectMedia(probe: string, path: string, name: string): Media {
   return { path, name, still, duration: still ? 0 : duration || MAX_SECONDS };
 }
 
+async function downloadInstagram(workspace: Workspace, url: string): Promise<string[]> {
+  const downloaders: { tool: Process; prefix: string; args: string[] }[] = [
+    {
+      tool: "gallery-dl",
+      prefix: "instagram-",
+      args: [
+        "--config-ignore", "--no-input", "--no-mtime", "--range", "1-20", "--directory", ".",
+        "--filename", "instagram-{shortcode}-{num}.{extension}",
+        "-o", "extractor.instagram.videos=merged",
+      ],
+    },
+    {
+      tool: "yt-dlp",
+      prefix: "reel-",
+      args: [
+        "--ignore-config", "--no-playlist", "--playlist-items", "1", "--no-progress", "--no-cache-dir",
+        "--socket-timeout", "15", "--retries", "0", "--format", "best[protocol=https][ext=mp4]/best[protocol=https]",
+        "--output", "reel-%(id)s.%(ext)s",
+      ],
+    },
+  ];
+  const errors: unknown[] = [];
+  for (const { tool, prefix, args } of downloaders) {
+    try {
+      await workspace.run(tool, [...args, "--", url]);
+    } catch (error) {
+      errors.push(error);
+      continue;
+    }
+    const files = (await workspace.list()).filter((name) => name.startsWith(prefix)
+      && /\.(avif|gif|heic|jpe?g|mov|mp4|png|webm|webp)$/i.test(name));
+    if (files.length) return files.sort((a, b) => a.localeCompare(b, "en", { numeric: true }));
+  }
+  const detail = errors.filter((error) => error instanceof Error).map((error) => error.message).join("\n");
+  let reason = "Couldn’t download this Instagram post.";
+  if (errors.length === downloaders.length && errors.every((error) => error instanceof MissingInstagramDownloader)) {
+    reason = "Install gallery-dl or yt-dlp to import Instagram links.";
+  } else if (/HTTP(?: Error)?\s*429|429 Too Many Requests|rate.limit/i.test(detail)) {
+    reason = "Instagram is limiting downloads right now. Try again later.";
+  } else if (/401 Unauthorized|403 Forbidden|login required|log in to|redirect to login/i.test(detail)) {
+    reason = "Instagram refused the download.";
+  }
+  throw new Error(`${reason} You can add a local copy.`, { cause: new AggregateError(errors) });
+}
+
 export async function prepareMedia(workspace: Workspace, source: Source): Promise<Media[]> {
   let files: { path: string; name: string }[];
   if (source.kind === "instagram") {
     const url = instagramURL(source.url);
     await workspace.report("Downloading");
-    try {
-      await workspace.run("gallery-dl", [
-        "--config-ignore", "--no-input", "--no-mtime", "--range", "1-20",
-        "--directory", ".",
-        "--filename", "instagram-{shortcode}-{num}.{extension}",
-        "-o", "extractor.instagram.videos=merged",
-        "--", url,
-      ]);
-    } catch (cause) {
-      throw new Error("Couldn’t download this Instagram post. Open it in Instagram and add a local copy.", { cause });
-    }
-    files = (await workspace.list()).filter((name) => /^instagram-.*\.(avif|gif|heic|jpe?g|mov|mp4|png|webm|webp)$/i.test(name))
-      .sort((a, b) => a.localeCompare(b, "en", { numeric: true })).map((name) => ({ path: name, name }));
-    if (!files.length) throw new Error("Instagram returned no images or video. Add a local copy to try again.");
+    files = (await downloadInstagram(workspace, url)).map((name) => ({ path: name, name }));
   } else {
     files = [source];
   }
-
   await workspace.report("Reading");
   const media: Media[] = [];
   for (const file of files) {

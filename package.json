@@ -4,6 +4,7 @@
   "scripts": {
     "build": "bun exact.mjs mac --link plan",
     "start": "bun exact.mjs mac --link plan --run",
+    "release:mac": "bun scripts/release-mac.mjs",
     "test": "bun test tests/sticker.test.ts"
   },
   "dependencies": {

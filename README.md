@@ -23,7 +23,9 @@ EXACT=../exact bun run start
 
 If you installed Swift as a separate toolchain, prefix the build command with `TOOLCHAINS=swift`. Exact recommends about 20 GB of free disk space for a cold native build.
 
-Run `bun run prepare:media` before invoking Exact's native build commands directly.
+Use `bun run dev` for live reload. Local builds use **autosticker Dev** and the bundle ID `com.jling.autosticker.dev`, so the development app has its own settings and can run beside the release. Exact ad-hoc signs the development app for local use without a Developer ID certificate.
+
+The macOS build commands apply a small Finder drag-and-drop patch to the pinned Exact checkout. For direct Exact builds, run `bun run prepare:mac` first and use `EXACT_IDENTITY=- bun exact.mjs mac --variant dev`.
 
 ## Sign and release a macOS build
 
@@ -51,10 +53,10 @@ Attach `.exact/ffmpeg-packaging/autosticker-media-tools-source.tar` with the DMG
 
 ## Use the app
 
-Drop files on the window or use **Choose Files…**. For a clip over three seconds, move **Start** to scrub the preview, set **Length**, and use **Play Clip** to check the selection. Click **Convert Clip** to add it to the results. Select a result to preview it and choose **Save APNG…**. **Save All…** saves every ready sticker to one folder.
+Drop files on the window, use **Choose Files…**, or paste an Instagram link beside the file picker. For a video over three seconds, drag the filmstrip handles or enter **Start** and **End** times. Use **Play Selection** to check the clip, then click **Make Sticker**. The progress bar shows the current conversion pass. Select a finished sticker and choose **Save As…**, or use **Save to Folder…** to export all ready stickers.
 
 ## Core and checks
 
 `src/sticker.ts` owns media import, clip validation, preview generation, compression, and APNG checks. It takes a `Workspace` for file access, subprocesses, and progress events. A CLI or MCP client can supply that interface and call the same functions. `app.ts` binds the interface to Exact and connects the output to the Mac file pickers.
 
-Install FFmpeg on the test machine (`brew install ffmpeg`) and run `bun test` for end-to-end media checks. To run the window checks against the app you built, set `EXACT_MAC_BIN` to `Contents/MacOS/autosticker` inside the app bundle, then run `bun exact.mjs test macos`.
+Install FFmpeg on the test machine (`brew install ffmpeg`) and run `bun test` for end-to-end media checks. For window checks, set `EXACT_MAC_BIN` to the full path to `Contents/MacOS/autosticker Dev` inside the development app, then run `bun exact.mjs test macos --variant dev`.

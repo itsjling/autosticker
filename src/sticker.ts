@@ -6,14 +6,18 @@ export type Source =
   | { kind: "file"; path: string; name: string }
   | { kind: "instagram"; url: string };
 
-export type Stage = "Downloading" | "Reading" | "Preparing preview" | "Converting" | "Checking";
+export type Stage = "Downloading" | "Reading" | "Preparing preview" | "Building filmstrip"
+  | "Converting" | "Checking" | "Preparing sticker preview";
+export type ProcessProgress =
+  | { stage: "Preparing preview"; seconds: number }
+  | { stage: "Converting"; attempt: number; frames: number };
 export type Clip = { start: number; duration: number };
 export type Media = { path: string; name: string; duration: number; still: boolean };
 export type Sticker = { file: string; width: number; duration: number; bytes: number };
 export type Process = "ffmpeg" | "ffprobe" | "gallery-dl";
 
 export interface Workspace {
-  run(tool: Process, args: string[]): Promise<string>;
+  run(tool: Process, args: string[], progress?: ProcessProgress): Promise<string>;
   list(): Promise<string[]>;
   read(file: string): Promise<Uint8Array>;
   size(file: string): Promise<number>;
@@ -31,6 +35,18 @@ const settings = [
   { size: 128, fps: 6, colors: 32 },
   { size: 96, fps: 6, colors: 24 },
 ];
+export const ENCODE_PASSES = settings.length;
+export const STICKER_SIZE_ERROR = "Couldn’t fit this clip under 300 KB. Try a shorter selection.";
+
+export function progressPercent(output: string, progress: ProcessProgress): number {
+  if (/^progress=end\r?$/m.test(output)) return 100;
+  const samples = progress.stage === "Converting"
+    ? [...output.matchAll(/^frame= *(\d+)\r?\n/gm)]
+    : [...output.matchAll(/^out_time_us= *(\d+)\r?\n/gm)];
+  const total = progress.stage === "Converting" ? progress.frames : progress.seconds * 1_000_000;
+  if (!Number.isFinite(total) || total <= 0) return -1;
+  return Math.min(99, Math.floor(100 * Number(samples.at(-1)?.[1] ?? 0) / total));
+}
 
 export function instagramURL(input: string): string {
   const error = "Paste a link to an Instagram post or Reel.";
@@ -135,14 +151,18 @@ function decoder(path: string, start: number): string[] {
   ];
 }
 
-export async function makeTrimPreview(workspace: Workspace, media: Media, file: string): Promise<void> {
-  await workspace.report("Preparing preview");
-  await workspace.run("ffmpeg", [
-    ...decoder(media.path, 0), "-vf",
+export function trimPreviewArgs(path: string, file: string): string[] {
+  return [
+    ...decoder(path, 0), "-vf",
     "fps=24,scale=640:640:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1",
     "-c:v", "h264_videotoolbox", "-allow_sw", "1", "-b:v", "900k", "-pix_fmt", "yuv420p",
     "-g", "24", "-movflags", "+faststart", file,
-  ]);
+  ];
+}
+
+export async function makeTrimPreview(workspace: Workspace, media: Media, file: string): Promise<void> {
+  await workspace.report("Preparing preview");
+  await workspace.run("ffmpeg", trimPreviewArgs(media.path, file), { stage: "Preparing preview", seconds: media.duration });
 }
 
 export function validateSticker(data: Uint8Array): Omit<Sticker, "file"> {
@@ -187,37 +207,53 @@ export function validateSticker(data: Uint8Array): Omit<Sticker, "file"> {
   return { width, bytes, duration: Math.round(duration * 1e9) / 1e9 };
 }
 
+export function stickerPass(media: Media, file: string, clip: Clip, attempt: number) {
+  const setting = settings[attempt - 1];
+  if (!setting) throw new Error("Unknown conversion pass.");
+  const { size, fps, colors } = setting;
+  const margin = Math.max(3, Math.round(size / 32));
+  const edge = size - 2 * margin;
+  const frames = media.still ? 2 : Math.max(2, Math.floor(clip.duration * fps + 1e-7));
+  const frameRate = media.still ? 2 : frames < 3 ? Math.max(fps, Math.ceil(frames / clip.duration)) : fps;
+  const timing = media.still
+    ? ["loop=loop=1:size=1:start=0", "setpts=N/(2*TB)"]
+    : [`trim=duration=${clip.duration}`, "setpts=PTS-STARTPTS", "tpad=stop_mode=clone:stop_duration=1", `fps=${frameRate}`];
+  let filter = [
+    ...timing,
+    `scale=${edge}:${edge}:force_original_aspect_ratio=decrease`, "setsar=1", "format=rgba",
+    `pad=${size}:${size}:(ow-iw)/2:(oh-ih)/2:color=0x00000000`,
+  ].join(",");
+  if (colors) {
+    filter += `,split[frames][palette_input];[palette_input]palettegen=max_colors=${colors}[palette];[frames][palette]paletteuse=dither=bayer`;
+  }
+  return {
+    args: [
+      ...decoder(media.path, clip.start), "-vf", filter,
+      "-r", String(frameRate), "-frames:v", String(frames), "-compression_level", "9",
+      "-plays", "0", "-f", "apng", file,
+    ],
+    progress: { stage: "Converting", attempt, frames } as const,
+  };
+}
+
+export async function checkSticker(workspace: Workspace, file: string): Promise<Sticker | null> {
+  if (await workspace.size(file) >= MAX_BYTES) return null;
+  await workspace.report("Checking");
+  return { file, ...validateSticker(await workspace.read(file)) };
+}
+
 export async function convertSticker(
   workspace: Workspace, media: Media, file: string, selection?: Clip,
 ): Promise<Sticker> {
   const clip = clipFor(media, selection);
   await workspace.report("Converting");
-  for (const { size, fps, colors } of settings) {
-    const margin = Math.max(3, Math.round(size / 32));
-    const edge = size - 2 * margin;
-    const frameCount = media.still ? 2 : Math.max(2, Math.floor(clip.duration * fps + 1e-7));
-    const frameRate = media.still ? 2 : frameCount < 3 ? Math.max(fps, Math.ceil(frameCount / clip.duration)) : fps;
-    const timing = media.still
-      ? ["loop=loop=1:size=1:start=0", "setpts=N/(2*TB)"]
-      : [`trim=duration=${clip.duration}`, "setpts=PTS-STARTPTS", "tpad=stop_mode=clone:stop_duration=1", `fps=${frameRate}`];
-    let filter = [
-      ...timing,
-      `scale=${edge}:${edge}:force_original_aspect_ratio=decrease`, "setsar=1", "format=rgba",
-      `pad=${size}:${size}:(ow-iw)/2:(oh-ih)/2:color=0x00000000`,
-    ].join(",");
-    if (colors) {
-      filter += `,split[frames][palette_input];[palette_input]palettegen=max_colors=${colors}[palette];[frames][palette]paletteuse=dither=bayer`;
-    }
-    await workspace.run("ffmpeg", [
-      ...decoder(media.path, clip.start), "-vf", filter,
-      "-r", String(frameRate), "-frames:v", String(frameCount), "-compression_level", "9",
-      "-plays", "0", "-f", "apng", file,
-    ]);
-    if (await workspace.size(file) >= MAX_BYTES) continue;
-    await workspace.report("Checking");
-    return { file, ...validateSticker(await workspace.read(file)) };
+  for (let attempt = 1; attempt <= ENCODE_PASSES; attempt++) {
+    const { args, progress } = stickerPass(media, file, clip, attempt);
+    await workspace.run("ffmpeg", args, progress);
+    const sticker = await checkSticker(workspace, file);
+    if (sticker) return sticker;
   }
-  throw new Error("Couldn’t fit this clip under 300 KB. Try a shorter selection.");
+  throw new Error(STICKER_SIZE_ERROR);
 }
 
 export function stickerFilename(name: string): string {

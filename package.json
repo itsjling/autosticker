@@ -3,8 +3,10 @@
   "private": true,
   "scripts": {
     "prepare:media": "sh scripts/prepare-media-tools.sh",
-    "build": "bun run prepare:media && bun exact.mjs mac --link plan",
-    "start": "bun run prepare:media && bun exact.mjs mac --link plan --run",
+    "prepare:mac": "sh scripts/prepare-exact.sh && bun run prepare:media",
+    "build": "bun run prepare:mac && EXACT_IDENTITY=- bun exact.mjs mac --variant dev --link plan",
+    "start": "bun run prepare:mac && EXACT_IDENTITY=- bun exact.mjs mac --variant dev --link plan --run",
+    "dev": "bun run prepare:mac && EXACT_IDENTITY=- bun exact.mjs dev --mac --variant dev",
     "release:mac": "bun scripts/release-mac.mjs",
     "test": "bun test tests/sticker.test.ts"
   },

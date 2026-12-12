@@ -1,0 +1,16 @@
+forma autosticker
+
+theme
+  sticker.accent = light-dark(#5347e6, #6256ed)
+  sticker.accent-hover = light-dark(#4538ce, #5448db)
+  sticker.accent-text = light-dark(#483bc5, #b9b0ff)
+  sticker.on-accent = #ffffff scheme=fixed
+  sticker.drop = light-dark(#f7f7ff, #242337)
+  sticker.drop-hover = light-dark(#eeeeff, #302c4b)
+  sticker.drop-border = light-dark(#b9b5ef, #686091)
+  sticker.sidebar = light-dark(#f6f6f9, #242429)
+  sticker.selection = light-dark(#e8e7ff, #393255)
+  sticker.selection-hover = light-dark(#ededfc, #343043)
+  sticker.ready = light-dark(#197047, #7bddac)
+  sticker.timeline = light-dark(#343241, #15141c)
+  sticker.timeline-mask = #17152099 scheme=fixed

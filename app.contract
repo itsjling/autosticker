@@ -29,6 +29,9 @@ shape Preparation
 
 shape Preview
   path: string
+  poster: string
+  aspect: number
+  filmstrip: string
   error: string
 
 shape Sticker
@@ -37,6 +40,7 @@ shape Sticker
   bytes: number
   width: number
   duration: number
+  retry: bool
   error: string
 
 shape ExportItem
@@ -46,10 +50,17 @@ shape ExportItem
 shape Message
   text: string
 
+shape MediaProgress
+  percent: number
+  done: bool
+  error: string
+
 fn newJob(id: string, name: string, source: string, isLink: bool): Job = Job(id=id, name=name, source=source, isLink=isLink, bucket="", state="queued", duration=0, still=false, preview="", file="", bytes=0, width=0, length=0, error="")
 fn mediaJob(m: MediaItem): Job = Job(id=m.id, name=m.name, source=m.path, isLink=false, bucket=m.bucket, state="queued-media", duration=m.duration, still=m.still, preview="", file="", bytes=0, width=0, length=0, error="")
 fn failedJob(job: Job, error: string, url: string): Job = Job(id=job.id, name=job.name, source=url, isLink=job.isLink, bucket=job.bucket, state="failed", duration=job.duration, still=job.still, preview="", file="", bytes=0, width=0, length=0, error=error)
-fn seconds(value: number): string = `${round(value * 100) / 100} s`
+fn seconds(value: number): string = `${formatNumber(value, "decimal", 2)} s`
+fn kilobytes(bytes: number): string = `${round(bytes / 1000)} KB`
+fn percent(fraction: number): string = `${min(100, max(0, fraction * 100))}%`
 
 component Autosticker
   state jobs: Job[] = []
@@ -59,29 +70,52 @@ component Autosticker
   state url = ""
   state notice = ""
   state overDrop = false
+  state replacementId = ""
+  state exporting = false
+  state attempt = 1
   state start = 0
   state clipLength = 3
   state seek = 0
+  state playhead = 0
+  state dragTarget = ""
+  state dragOrigin = 0
+  state dragOffset = 0
   state paused = true
+  state stickerPlaying = true
   state previewError = ""
+  state previewPoster = ""
+  state previewAspect = 1.77778
+  state previewWidth = 260
+  state previewHeight = 180
+  state filmstrip = ""
   derive next = match jobs.filter(j => j.state == "queued" or j.state == "queued-media").at(0) { case some(j) => j, case none => newJob("", "", "", false) }
   derive active = match jobs.filter(j => j.id == activeId).at(0) { case some(j) => j, case none => newJob("", "", "", false) }
   derive selected = match jobs.filter(j => j.id == selectedId and j.state == "ready").at(0) { case some(j) => j, case none => newJob("", "", "", false) }
   derive ready = jobs.filter(j => j.state == "ready")
+  derive failed = jobs.filter(j => j.state == "failed")
+  derive pendingCount = jobs.length - ready.length - failed.length
   derive trimming = activeId != "" and active.state == "trim"
-  derive startMax = max(0, active.duration - clipLength)
-  derive lengthMax = min(3, active.duration - start)
-  derive activeLabel = active.state == "queued" ? (active.isLink ? "Downloading" : "Reading") : active.state == "queued-media" ? (active.duration > 3 ? "Preparing preview" : "Converting") : active.state == "encoding" ? (live.text == "Checking" ? "Checking" : "Converting") : "Choose a clip"
-  resource live = stage(active.bucket, active.id) when active.bucket != "" and active.state == "encoding" as shape Message else empty(text="")
+  derive runningMedia = active.state == "preparing" or active.state == "encoding"
+  derive mediaKey = `${activeId}:${active.state}:${attempt}`
+  derive livePercent = runningMedia and current(live) ? live.percent : -1
+  derive clipEnd = start + clipLength
+  derive playerWidth = min(previewWidth, previewHeight * previewAspect)
+  derive activeLabel = active.state == "queued" ? (active.isLink ? "Downloading…" : "Reading…") : trimming ? `Choose clip · ${seconds(active.duration)}` : active.state == "preparing" ? "Preparing preview…" : active.state == "filmstrip" ? "Building filmstrip…" : active.state == "checking" ? "Checking sticker…" : `Converting · Pass ${attempt}`
+  resource live = runMedia(active.bucket, active.id, active.source, active.name, active.duration, active.still, start, clipLength, attempt, active.state == "preparing") when runningMedia as shape MediaProgress else empty(percent=-1, done=false, error="")
   resource suggested = saveName(selected.name) when selected.id != "" as shape Message else empty(text="sticker.apng")
   mutation prepared as shape Preparation then didPrepare
   mutation previewed as shape Preview then didPreview
   mutation encoded as shape Sticker then didEncode
   mutation batch as shape Message then didSaveBatch
 
-  action dropped(event)
+  action dismissLinkFocus(event: PointerEvent)
+    let field = frame("instagram-link")
+    if event.button == 0 and (field.unavailable or event.clientX < field.x or event.clientX >= field.x + field.width or event.clientY < field.y or event.clientY >= field.y + field.height)
+      blur("instagram-link")
+  action dropped(event: DragEvent)
     overDrop = false
-    jobs = jobs.concat(event.files.filter(f => f.type != "" or f.size > 0).map((f, i) => newJob(`input-${sequence + i}`, f.name, f.path, false)))
+    blur("instagram-link")
+    jobs = jobs.concat(event.files.map((f, i) => newJob(`input-${sequence + i}`, f.name, f.path, false)))
     sequence = sequence + event.files.length
   action dragOver
     overDrop = true
@@ -89,11 +123,29 @@ component Autosticker
     overDrop = false
   action filePicked(path)
     let name = match path.split("/").at(-1) { case some(value) => value, case none => "File" }
-    jobs = jobs.concat([newJob(`input-${sequence}`, name, path, false)])
-    sequence = sequence + 1
+    if replacementId == ""
+      jobs = jobs.concat([newJob(`input-${sequence}`, name, path, false)])
+      sequence = sequence + 1
+    else
+      jobs = jobs.map(j => j.id == replacementId ? newJob(j.id, name, path, false) : j)
+      replacementId = ""
   action browse
+    replacementId = ""
     showOpenFilePicker("file-input", true)
-  action editURL(value)
+  action replaceFile(id: string)
+    replacementId = id
+    showOpenFilePicker("file-input")
+  action retryLink(job: Job)
+    jobs = jobs.map(j => j.id == job.id ? newJob(j.id, "Instagram", job.source, true) : j)
+  action clearAll
+    if (activeId == "" or trimming) and not exporting
+      jobs = []
+      activeId = ""
+      selectedId = ""
+      replacementId = ""
+      notice = ""
+      paused = true
+  action editURL(value: string)
     url = value
   action addLink
     if url.trim() != ""
@@ -107,12 +159,15 @@ component Autosticker
   action work
     if activeId == "" and next.id != ""
       activeId = next.id
+      attempt = 1
       if next.state == "queued"
         send prepared = prepare(next.source, next.name, next.isLink)
       else if next.duration > 3
-        send previewed = trimPreview(next.bucket, next.id, next.source, next.name, next.duration)
+        jobs = jobs.map(j => j.id == next.id ? Job(j, state="preparing") : j)
       else
-        send encoded = encode(next.bucket, next.id, next.source, next.name, next.duration, next.still, 0, min(3, next.duration))
+        start = 0
+        clipLength = min(3, next.duration)
+        jobs = jobs.map(j => j.id == next.id ? Job(j, state="encoding") : j)
 
   action didPrepare(result)
     if result.error != ""
@@ -122,178 +177,446 @@ component Autosticker
       jobs = jobs.slice(0, index).concat(result.items.map(m => mediaJob(m))).concat(jobs.slice(index + 1))
     activeId = ""
 
+  task mediaFinished when runningMedia and (failed(live) or (current(live) and live.done)) key=mediaKey
+    after(1, finishMedia)
+  task mediaDeadline when runningMedia key=mediaKey
+    after(300000, mediaTimedOut)
+  action finishMedia
+    if failed(live)
+      mediaFailed("FFmpeg could not start.")
+    else if live.error != ""
+      mediaFailed(live.error)
+    else if active.state == "preparing"
+      jobs = jobs.map(j => j.id == activeId ? Job(j, state="filmstrip") : j)
+      send previewed = trimPreview(active.bucket, active.id, active.duration)
+    else
+      jobs = jobs.map(j => j.id == activeId ? Job(j, state="checking") : j)
+      send encoded = finishSticker(active.bucket, active.id, active.still, attempt)
+  action mediaTimedOut
+    if runningMedia and not (current(live) and live.done)
+      mediaFailed("Conversion timed out. Try a shorter clip.")
+  action mediaFailed(error: string)
+    if active.state == "preparing"
+      didPreview(Preview(path="", poster="", aspect=1, filmstrip="", error="Couldn’t make a video preview. You can still choose the time range."))
+    else
+      didEncode(Sticker(file="", preview="", bytes=0, width=0, duration=0, retry=false, error=error))
+
   action didPreview(result)
     start = 0
     clipLength = 3
     seek = 0
+    playhead = 0
+    dragTarget = ""
     paused = true
     previewError = result.error
+    previewPoster = result.poster
+    previewAspect = result.aspect
+    filmstrip = result.filmstrip
     jobs = jobs.map(j => j.id == activeId ? Job(id=j.id, name=j.name, source=j.source, isLink=false, bucket=j.bucket, state="trim", duration=j.duration, still=false, preview=result.path, file="", bytes=0, width=0, length=0, error="") : j)
 
-  action scrub(value)
-    let nextStart = min(startMax, max(0, value))
+  action setStart(value: number)
+    let nextStart = max(max(0, clipEnd - 3), min(clipEnd - 0.1, value))
+    start = nextStart
+    clipLength = min(3, clipEnd - nextStart)
+    seek = nextStart
+    playhead = nextStart
+    paused = true
+  action setEnd(value: number)
+    let nextEnd = max(start + 0.1, min(min(active.duration, start + 3), value))
+    clipLength = min(3, nextEnd - start)
+    seek = nextEnd
+    playhead = nextEnd
+    paused = true
+  action moveSelection(value: number)
+    let nextStart = min(active.duration - clipLength, max(0, value))
     start = nextStart
     seek = nextStart
+    playhead = nextStart
     paused = true
-  action changeLength(value)
-    clipLength = min(lengthMax, max(0.1, value))
-    paused = true
+  action editTiming(edge: string, value: string)
+    let time = match parseNumber(value) { case some(number) => number, case none => -1 }
+    if time >= 0
+      if edge == "start"
+        if time < clipEnd - 3 or time > clipEnd - 0.1
+          moveSelection(time)
+        else
+          setStart(time)
+      else
+        setEnd(time)
+  action updateTimeline(target: string, time: number)
+    if target == "start"
+      setStart(time)
+    else if target == "end"
+      setEnd(time)
+    else
+      seek = time
+      playhead = time
+      paused = true
+  action timelineDown(e: PointerEvent)
+    let width = frame("clip-timeline").width
+    if e.button == 0 and width > 0
+      let time = min(active.duration, max(0, e.offsetX * active.duration / width))
+      let handle = min(10 * active.duration / width, clipLength * 0.4)
+      let fromStart = time - start
+      let fromEnd = time - clipEnd
+      let target = max(fromStart, -fromStart) <= handle ? "start" : max(fromEnd, -fromEnd) <= handle ? "end" : time > start and time < clipEnd ? "selection" : "playhead"
+      dragTarget = target
+      dragOrigin = e.offsetX
+      dragOffset = fromStart
+      if target == "playhead" or target == "selection"
+        updateTimeline("playhead", time)
+  action timelineMove(e: PointerEvent)
+    let width = frame("clip-timeline").width
+    if dragTarget != "" and width > 0
+      let time = min(active.duration, max(0, e.offsetX * active.duration / width))
+      let delta = e.offsetX - dragOrigin
+      if dragTarget == "selection" or dragTarget == "moving"
+        if dragTarget == "moving" or max(delta, -delta) > 3
+          dragTarget = "moving"
+          moveSelection(time - dragOffset)
+      else
+        updateTimeline(dragTarget, time)
+  action timelineRelease
+    dragTarget = ""
   action playSelection
     if paused
       seek = seek == start ? start + 0.001 : start
+      playhead = start
       paused = false
     else
       paused = true
   action moved(time)
-    if not paused and time >= start + clipLength
-      paused = true
+    if not paused
+      playhead = min(clipEnd, time)
+      if time >= clipEnd
+        paused = true
   action ended
     paused = true
   action previewFailed(message: string)
     previewError = "This preview couldn’t play. You can still choose the time range."
+  action previewResized(width: number, height: number)
+    previewWidth = width
+    previewHeight = height
 
   action useClip
     paused = true
     jobs = jobs.map(j => j.id == activeId ? Job(id=j.id, name=j.name, source=j.source, isLink=false, bucket=j.bucket, state="encoding", duration=j.duration, still=false, preview="", file="", bytes=0, width=0, length=0, error="") : j)
-    send encoded = encode(active.bucket, active.id, active.source, active.name, active.duration, false, start, clipLength)
   action skip
     paused = true
     jobs = jobs.filter(j => j.id != activeId)
     activeId = ""
 
   action didEncode(result)
-    if result.error != ""
+    if result.retry
+      attempt = attempt + 1
+      jobs = jobs.map(j => j.id == activeId ? Job(j, state="encoding") : j)
+    else if result.error != ""
       jobs = jobs.map(j => j.id == activeId ? failedJob(j, result.error, "") : j)
+      activeId = ""
     else
       jobs = jobs.map(j => j.id == activeId ? Job(id=j.id, name=j.name, source=j.source, isLink=false, bucket=j.bucket, state="ready", duration=j.duration, still=j.still, preview=result.preview, file=result.file, bytes=result.bytes, width=result.width, length=result.duration, error="") : j)
       selectedId = activeId
-    activeId = ""
+      stickerPlaying = true
+      activeId = ""
 
   action select(id)
     selectedId = id
+    stickerPlaying = true
+  action toggleSticker
+    stickerPlaying = not stickerPlaying
   action saveOne
     if selected.file != ""
       saveFile("saved-file", selected.file, suggested.text, startIn="downloads")
   action fileSaved(value)
     notice = "Sticker saved."
   action saveAll
-    showDirectoryPicker("folder-input", startIn="downloads")
+    if ready.length > 0 and not exporting
+      showDirectoryPicker("folder-input", startIn="downloads")
   action folderPicked(folder)
     if folder != ""
+      exporting = true
       notice = "Saving stickers…"
       send batch = exportBatch(folder, ready.map(j => ExportItem(name=j.name, file=j.file)))
   action didSaveBatch(result)
+    exporting = false
     notice = result.text
 
   view
-    column testId="root" width="100%" height="100%" background-color="-exact-background" color="-exact-label"
+    column testId="root" width="100%" height="100%" tabindex=-1 autofocus=true pointerdown=dismissLinkFocus drop=dropped dropAccept="files" dragenter=dragOver dragleave=dragLeave background-color="-exact-background" color="-exact-label"
       input id="file-input" display="none" change=filePicked
       input id="saved-file" display="none" change=fileSaved
       input id="folder-input" display="none" change=folderPicked
-      row flex=1 min-height=0 drop=dropped dragover=dragOver dragleave=dragLeave testId="drop-zone"
-        column width="17.5rem" max-width="34%" flex-shrink=0 min-height=0 border-right="1px solid -exact-separator" background-color="-exact-quaternary-fill"
-          row height=38 box-sizing="border-box" flex-shrink=0 align-items="center" padding="0px 16px" border-bottom="1px solid -exact-separator"
-            text "Queue" role="heading" aria-level=2 font-size=12 font-weight=650 color="-exact-secondary-label"
-          scroll flex=1 min-height=0 testId="queue"
-            column gap=2 padding="7px 8px"
-              if jobs.length == 0
-                text "No files yet" font-size=12 color="-exact-secondary-label" padding="7px 8px"
-              for job in jobs key=job.id
-                if job.state == "ready"
-                  button appearance="none" width="100%" press=select(job.id) testId=`job-${job.id}` aria-label=`Preview ${job.name}` aria-pressed=(job.id == selectedId and not trimming)
-                    row width="100%" min-height=33 box-sizing="border-box" gap=7 padding="4px 8px" border-radius=5 align-items="center" background-color=(job.id == selectedId and not trimming ? "Highlight" : "transparent") color=(job.id == selectedId and not trimming ? "HighlightText" : "-exact-label")
-                      image job.file alt="" aria-hidden=true width=22 height=22 flex-shrink=0 object-fit="contain"
-                      text job.name flex=1 min-width=0 line-clamp=1 font-size=12 font-weight=550 text-align="left"
-                      text "Ready" testId=`status-${job.id}` font-size=10 color=(job.id == selectedId and not trimming ? "HighlightText" : "-exact-secondary-label")
-                else
-                  row min-height=36 box-sizing="border-box" gap=7 padding="4px 8px" align-items="flex-start" border-radius=5 background-color=(job.id == activeId and trimming ? "-exact-secondary-fill" : "transparent")
-                    image (job.isLink ? "symbol:link" : job.state == "trim" ? "symbol:sf/film" : "symbol:document") alt="" aria-hidden=true width=22 height=19 flex-shrink=0 color="-exact-secondary-label" margin-top=1
-                    column flex=1 min-width=0 gap=2
-                      text job.name line-clamp=1 font-size=12 font-weight=550 text-align="left"
-                      text (job.id == activeId ? activeLabel : job.state == "failed" ? job.error : "Queued") testId=`status-${job.id}` font-size=10 color=(job.state == "failed" ? "-exact-system-red" : "-exact-secondary-label")
-                      if job.state == "failed" and job.isLink and job.source != ""
-                        link href=job.source target="_blank"
-                          text "Open in Instagram" font-size=11
-          row align-items="center" gap=5 border-top="1px solid -exact-separator" padding="9px 10px"
-            input id="instagram-link" testId="instagram-link" type="text" aria-label="Instagram post or Reel link" placeholder="Paste Instagram link" value=url input=editURL submit=addLink flex=1 min-width=0 -exact-control-size="small"
-            button press=addLink testId="add-link" aria-label="Add Instagram link" disabled=(url.trim() == "") buttonStyle="bordered" -exact-control-size="small"
-              text "Add"
+      column flex=1 min-height=0 testId="drop-zone"
+        if jobs.length == 0
+          column flex=1 min-height=0 align-items="center" padding="30px 34px 24px" gap=22
+            column flex=1 min-height=0 align-self="stretch" align-items="center" justify-content="center" gap=10 padding=20 border-radius=16 border-width=2 border-style="dashed" border-color="sticker.drop-border" background-color=(overDrop ? "sticker.drop-hover" : "sticker.drop")
+              image "assets/orange-sticker.png" alt="" aria-hidden=true pointer-events="none" width=164 height=164 flex-shrink=1 min-height=48 object-fit="contain"
+              text "Drop files here" testId="preview-placeholder" role="heading" aria-level=1 text-align="center" font-size=28 font-weight=730 letter-spacing=-0.7
+              text "Turn images, GIFs and videos into looping stickers for Signal." font-size=14 color="-exact-secondary-label" text-align="center"
+              box height=4 flex-shrink=0
+              ImportControls(prominent=true, url=url, chooseFiles=browse, editLink=editURL, importLink=addLink)
+            text "Square APNG  ·  Up to 3 seconds  ·  Under 300,000 bytes each" font-size=12 color="-exact-secondary-label" text-align="center"
+        else
+          row min-height=52 flex-shrink=0 align-items="center" justify-content="flex-end" padding="4px 17px" border-bottom="1px solid -exact-separator" background-color="sticker.sidebar"
+            ImportControls(prominent=false, url=url, chooseFiles=browse, editLink=editURL, importLink=addLink)
+          row flex=1 min-height=0 background-color=(overDrop ? "sticker.drop-hover" : "-exact-background")
+            column width="20rem" max-width="30%" flex-shrink=0 min-height=0 border-right="1px solid -exact-separator" background-color="sticker.sidebar"
+              row gap=7 align-items="center" padding="14px 14px 8px"
+                text "Files" role="heading" aria-level=2 font-size=14 font-weight=700
+                text formatNumber(jobs.length, "decimal") font-size=12 color="-exact-secondary-label" font-variant-numeric="tabular-nums"
+                box flex=1
+                button class=Quiet press=clearAll testId="clear-all" disabled=((activeId != "" and not trimming) or exporting)
+                  text "Clear All"
+              scroll flex=1 min-height=0 testId="queue"
+                column gap=3 padding="0px 8px 10px"
+                  for job in jobs key=job.id
+                    if job.state == "ready"
+                      button class=FileButton press=select(job.id) testId=`job-${job.id}` aria-label=`Preview ${job.name}` aria-pressed=(job.id == selectedId and not trimming)
+                        row min-width=0 flex=1 gap=9 align-items="center"
+                          image job.file alt="" aria-hidden=true width=37 height=37 flex-shrink=0 object-fit="contain" border-radius=6
+                          column flex=1 min-width=0 gap=3 align-items="flex-start"
+                            text job.name width="100%" line-clamp=1 font-size=13 font-weight=650 text-align="left" color=(job.id == selectedId and not trimming ? "sticker.accent-text" : "-exact-label")
+                            text `Ready · ${kilobytes(job.bytes)}` testId=`status-${job.id}` font-size=11 color="sticker.ready"
+                          image "symbol:checkmark" alt="" aria-hidden=true width=12 height=12 flex-shrink=0 color="sticker.ready"
+                    else
+                      row min-height=51 min-width=0 gap=9 padding="6px 7px" align-items="flex-start" border-radius=8 background-color=(job.id == activeId and trimming ? "sticker.selection" : "transparent")
+                        column width=37 height=37 flex-shrink=0 align-items="center" justify-content="center" border-radius=6 background-color="-exact-quaternary-fill"
+                          if job.id == activeId and previewPoster != "" and trimming
+                            image previewPoster alt="" aria-hidden=true width=37 height=37 object-fit="cover" border-radius=6
+                          else
+                            image (job.state == "failed" ? "symbol:sf/exclamationmark.triangle" : job.isLink ? "symbol:link" : job.state == "trim" ? "symbol:sf/film" : "symbol:sf/doc") alt="" aria-hidden=true width=18 height=18 color=(job.state == "failed" ? "-exact-system-red" : "-exact-secondary-label")
+                        column flex=1 min-width=0 gap=3 padding-top=3
+                          text job.name line-clamp=1 font-size=13 font-weight=650 text-align="left" color=(job.id == activeId and trimming ? "sticker.accent-text" : "-exact-label")
+                          text (job.state == "failed" ? job.error : job.id == activeId ? activeLabel : "Queued") testId=`status-${job.id}` font-size=11 color=(job.state == "failed" ? "-exact-system-red" : job.id == activeId ? "sticker.accent-text" : "-exact-secondary-label")
+                          if job.state == "failed" and not job.isLink
+                            row
+                              button class=Quiet press=replaceFile(job.id) testId=`replace-${job.id}`
+                                text "Replace File…"
+                          if job.state == "failed" and job.isLink and job.source != ""
+                            column gap=2 align-items="flex-start"
+                              button class=Quiet press=retryLink(job)
+                                text "Try Again"
+                              link href=job.source target="_blank"
+                                text "Open in Instagram" font-size=11
 
-        column flex=1 min-width=0 min-height=0
-          row height=38 box-sizing="border-box" flex-shrink=0 padding="0px 12px" gap=4 align-items="center" border-bottom="1px solid -exact-separator"
-            button press=browse testId="browse" buttonStyle="plain" -exact-control-size="small"
-              image "symbol:sf/folder" font-size=12
-              text "Choose Files…"
-            box flex=1
-            button press=saveOne testId="save-one" disabled=(selected.id == "" or trimming) buttonStyle="plain" -exact-control-size="small"
-              text "Save APNG…"
-            button press=saveAll disabled=(ready.length == 0 or pending(batch)) testId="save-all" buttonStyle="plain" -exact-control-size="small"
-              text "Save All…"
-
-          column flex=1 min-width=0 min-height=0 background-color=(overDrop ? "-exact-quaternary-fill" : "transparent")
-            if trimming
-              column flex=1 min-height=0 gap=12 padding="16px 22px 14px"
-                row align-items="baseline" gap=12
-                  text "Choose a clip" testId="trim-title" role="heading" aria-level=2 font-size=17 font-weight=650
-                  text active.name flex=1 min-width=0 line-clamp=1 font-size=12 color="-exact-secondary-label" text-align="right"
-                if active.preview != "" and previewError == ""
-                  box flex=1 min-height=90 position="relative"
-                    video active.preview id="trim-video" testId="trim-video" aria-label="Clip preview" autoplay=false muted=true paused=paused currentTime=seek timeupdate=moved ended=ended error=previewFailed preload="auto" position="absolute" inset=0 margin="auto" max-width="100%" max-height="100%" object-fit="contain" border-radius=8 overflow="hidden"
-                else
-                  column flex=1 justify-content="center" align-items="center"
-                    text previewError testId="preview-error" font-size=12 color="-exact-secondary-label" text-align="center"
-              column border-top="1px solid -exact-separator" padding="12px 22px 16px" gap=8
-                row align-items="center" gap=10
-                  text "Start" width=47 font-size=12 font-weight=550
-                  TrimRange(value=start, lower=0, upper=startMax)
-                    input type="range" testId="trim-start" aria-label="Clip start" min=0 max=startMax step=0.01 value=start input=scrub width="100%" height="100%" -exact-control-size="small" accent-color="AccentColor"
-                  text seconds(start) width=49 font-size=12 font-variant-numeric="tabular-nums" text-align="right" color="-exact-secondary-label"
-                row align-items="center" gap=10
-                  text "Length" width=47 font-size=12 font-weight=550
-                  TrimRange(value=clipLength, lower=0.1, upper=lengthMax)
-                    input type="range" testId="trim-length" aria-label="Clip length" min=0.1 max=lengthMax step=0.01 value=clipLength input=changeLength width="100%" height="100%" -exact-control-size="small" accent-color="AccentColor"
-                  text seconds(clipLength) width=49 font-size=12 font-variant-numeric="tabular-nums" text-align="right" color="-exact-secondary-label"
-                row gap=8 margin-top=4 align-items="center"
-                  button press=playSelection testId="play-clip" disabled=(active.preview == "" or previewError != "") buttonStyle="bordered"
-                    text (paused ? "Play Clip" : "Pause")
-                  text `${seconds(start)} – ${seconds(start + clipLength)}` testId="trim-range" flex=1 font-size=12 font-variant-numeric="tabular-nums" color="-exact-secondary-label"
-                  button press=skip testId="skip-clip" buttonStyle="plain"
+            column flex=1 min-width=0 min-height=0
+              if trimming
+                row height=47 flex-shrink=0 align-items="center" padding="0px 23px" gap=10
+                  text "Choose a clip" testId="trim-title" role="heading" aria-level=1 font-size=19 font-weight=690
+                  box flex=1
+                  text active.name flex-shrink=1 min-width=0 line-clamp=1 font-size=12 color="-exact-secondary-label" text-align="right"
+                column flex=1 min-height=0 gap=10 padding="0px 23px 15px"
+                  if active.preview != "" and previewError == ""
+                    column flex=1 min-height=80 align-items="center" justify-content="center" resize=previewResized
+                      box width=playerWidth height=(playerWidth / previewAspect) position="relative" border-radius=12 overflow="hidden"
+                        video active.preview id="trim-video" testId="trim-video" poster=previewPoster aria-label="Clip preview" autoplay=false muted=true paused=paused currentTime=seek timeupdate=moved ended=ended error=previewFailed preload="auto" width="100%" height="100%" object-fit="contain"
+                        button class=PreviewPlayback press=playSelection aria-label=(paused ? "Play selected clip" : "Pause clip") position="absolute" left=9 bottom=9
+                          image (paused ? "symbol:play-fill" : "symbol:pause-fill") alt="" aria-hidden=true width=11 height=11
+                  else
+                    column flex=1 min-height=80 align-items="center" justify-content="center" border-radius=12 background-color="sticker.sidebar" padding=16
+                      text previewError testId="preview-error" font-size=13 color="-exact-secondary-label" text-align="center"
+                  row align-items="center" gap=6
+                    text seconds(playhead) font-size=12 font-variant-numeric="tabular-nums"
+                    text `/ ${seconds(active.duration)}` font-size=12 font-variant-numeric="tabular-nums" color="-exact-secondary-label"
+                    box flex=1
+                    button class=Outlined press=playSelection testId="play-clip" disabled=(active.preview == "" or previewError != "") min-height=29
+                      image (paused ? "symbol:repeat" : "symbol:pause-fill") alt="" aria-hidden=true width=13 height=13
+                      text (paused ? "Play Selection" : "Pause")
+                  box id="clip-timeline" testId="clip-timeline" position="relative" width="100%" height=56 flex-shrink=0 border-radius=7 overflow="hidden" background-color="sticker.timeline" touch-action="none" cursor="pointer" pointerdown=timelineDown pointermove=timelineMove pointerup=timelineRelease pointercancel=timelineRelease
+                    if filmstrip != ""
+                      image filmstrip alt="" aria-hidden=true pointer-events="none" position="absolute" inset=0 width="100%" height="100%" object-fit="fill"
+                    box position="absolute" left=0 top=0 bottom=0 width=percent(start / active.duration) pointer-events="none" background-color="sticker.timeline-mask"
+                    box position="absolute" left=percent(clipEnd / active.duration) right=0 top=0 bottom=0 pointer-events="none" background-color="sticker.timeline-mask"
+                    box position="absolute" left=percent(start / active.duration) top=0 bottom=0 width=percent(clipLength / active.duration) border-radius=4 border="3px solid sticker.accent" pointer-events="none"
+                      box position="absolute" left=0 width=7 top=0 bottom=0 background-color="sticker.accent"
+                        box position="absolute" left=2 top="30%" bottom="30%" width=3 background-color="sticker.on-accent" border-radius=2
+                      box position="absolute" right=0 width=7 top=0 bottom=0 background-color="sticker.accent"
+                        box position="absolute" right=2 top="30%" bottom="30%" width=3 background-color="sticker.on-accent" border-radius=2
+                    box position="absolute" left=percent(playhead / active.duration) margin-left=-1 width=2 top=0 bottom=0 border-radius=1 background-color="sticker.on-accent" pointer-events="none"
+                  row gap=7 align-items="center"
+                    text "Start" font-size=12 color="-exact-secondary-label"
+                    input type="number" testId="trim-start" aria-label="Clip start in seconds" value=`${round(start * 100) / 100}` min=0 max=(active.duration - 0.1) step=0.01 change=editTiming("start") width="4.85rem" -exact-control-size="small"
+                    text "End" font-size=12 color="-exact-secondary-label" margin-left=3
+                    input type="number" testId="trim-end" aria-label="Clip end in seconds" value=`${round(clipEnd * 100) / 100}` min=(start + 0.1) max=min(active.duration, start + 3) step=0.01 change=editTiming("end") width="4.85rem" -exact-control-size="small"
+                    box flex=1
+                    text `${seconds(clipLength)} selected` testId="trim-range" font-size=12 font-weight=650 font-variant-numeric="tabular-nums" color="sticker.accent-text"
+                row min-height=58 flex-shrink=0 align-items="center" gap=10 padding="8px 19px" border-top="1px solid -exact-separator"
+                  text "Drag the ends to select up to 3 seconds." flex=1 min-width=0 font-size=12 color="-exact-secondary-label"
+                  button class=Quiet press=skip testId="skip-clip"
                     text "Skip"
-                  button press=useClip testId="convert-clip" appearance="none" width=99 height=24 justify-content="center" align-items="center" border-radius=6 background-color="AccentColor"
-                    text "Convert Clip" font-size=13 font-weight=550 color="AccentColorText"
-            else if selected.id != ""
-              column flex=1 min-height=0 padding="16px 22px 20px" gap=8
-                text selected.name role="heading" aria-level=2 line-clamp=1 font-size=17 font-weight=650
-                column flex=1 min-height=0 align-items="center" justify-content="center" gap=14
-                  image (selected.preview == "" ? selected.file : selected.preview) testId="sticker-preview" alt=selected.name width="70%" max-width=348 max-height="85%" aspect-ratio=1 object-fit="contain"
-                  text `APNG · ${round(selected.bytes / 100) / 10} KB · ${selected.width} × ${selected.width} · ${seconds(selected.length)}` testId="sticker-stats" font-size=12 font-variant-numeric="tabular-nums" color="-exact-secondary-label"
-                if not selected.still and selected.preview == ""
-                  text "Playback is unavailable. You can still save the animated sticker." font-size=12 color="-exact-secondary-label"
-            else
-              column flex=1 min-height=0 align-items="center" justify-content="center" gap=8 padding=20
-                if activeId == ""
-                  image "symbol:sf/photo.on.rectangle.angled" alt="" aria-hidden=true width=41 height=41 color="-exact-secondary-label" margin-bottom=4
-                  text "Drop images or videos" testId="preview-placeholder" role="heading" aria-level=2 text-align="center" font-size=19 font-weight=650
-                  text "Make animated stickers for Signal." font-size=13 color="-exact-secondary-label" text-align="center"
+                  button class=Primary press=useClip testId="convert-clip"
+                    text "Make Sticker"
+              else
+                if selected.id != ""
+                  row height=47 flex-shrink=0 padding="0px 23px" gap=9 align-items="center"
+                    text (suggested.text == "" ? selected.name : suggested.text) flex=1 min-width=0 line-clamp=1 role="heading" aria-level=1 font-size=18 font-weight=690
+                    row gap=5 align-items="center" color="sticker.ready"
+                      image "symbol:checkmark" alt="" aria-hidden=true width=12 height=12
+                      text "Ready for Signal" font-size=12 font-weight=610
+                  column flex=1 min-height=0 align-items="center" justify-content="center" gap=10 padding="0px 16px 13px"
+                    column flex=1 min-height=0 max-height=368 width="100%" align-items="center" justify-content="center"
+                      box position="relative" width="72%" max-width=368 max-height="100%" aspect-ratio=1 border-radius=12 overflow="hidden"
+                        image (stickerPlaying and selected.preview != "" ? selected.preview : selected.file) testId="sticker-preview" alt=selected.name pointer-events="none" width="100%" height="100%" object-fit="contain"
+                        if selected.preview != ""
+                          button class=PreviewPlayback press=toggleSticker testId="sticker-playback" aria-label=(stickerPlaying ? "Stop sticker preview" : "Play sticker preview") position="absolute" left=9 bottom=9
+                            image (stickerPlaying ? "symbol:stop-fill" : "symbol:play-fill") alt="" aria-hidden=true width=11 height=11
+                    row align-items="center" gap=6
+                      image "symbol:repeat" alt="" aria-hidden=true width=14 height=14 color="-exact-secondary-label"
+                      text `${seconds(selected.length)} loop · ${selected.width} × ${selected.width} · APNG · ${kilobytes(selected.bytes)}` testId="sticker-stats" font-size=12 font-variant-numeric="tabular-nums" color="-exact-secondary-label" text-align="center"
+                    if not selected.still and selected.preview == ""
+                      text "Playback is unavailable. You can still save the sticker." font-size=11 color="-exact-secondary-label" text-align="center"
+                    button class=Outlined press=saveOne testId="save-one"
+                      image "symbol:sf/arrow.down.to.line" alt="" aria-hidden=true width=14 height=14
+                      text "Save As…"
                 else
-                  text `${activeLabel}…` testId="preview-placeholder" role="status" font-size=15 font-weight=600 color="-exact-secondary-label"
-          if notice != ""
-            text notice testId="notice" role="status" font-size=12 color="-exact-secondary-label" padding="8px 16px" border-top="1px solid -exact-separator"
+                  column flex=1 min-height=0 align-items="center" justify-content="center" gap=12 padding=22
+                    if activeId != ""
+                      text activeLabel testId="preview-placeholder" role="status" font-size=18 font-weight=650
+                      text active.name text-align="center" font-size=13 color="-exact-secondary-label"
+                      column width="100%" max-width="23rem"
+                        ProgressBar(label=activeLabel, amount=livePercent)
+                    else
+                      image "symbol:sf/photo.on.rectangle.angled" alt="" aria-hidden=true width=40 height=40 color="-exact-secondary-label"
+                      text "No stickers ready" testId="preview-placeholder" role="heading" aria-level=1 font-size=19 font-weight=650 text-align="center"
+                      text "Replace a file or add another to make a sticker." font-size=13 text-align="center" color="-exact-secondary-label"
+                row min-height=58 flex-shrink=0 align-items="center" gap=9 padding="8px 19px" border-top="1px solid -exact-separator"
+                  column flex=1 min-width=0 gap=3
+                    row gap=6 align-items="baseline"
+                      text `${ready.length} ready` font-size=12 font-weight=680
+                      if pendingCount > 0
+                        text `·  ${pendingCount} processing` font-size=12 color="-exact-secondary-label"
+                      if failed.length > 0
+                        text `·  ${failed.length} failed` font-size=12 color="-exact-secondary-label"
+                    if notice != ""
+                      text notice testId="notice" role="status" font-size=11 color="-exact-secondary-label"
+                    if selected.id != "" and activeId != ""
+                      text activeLabel role="status" font-size=11 color="-exact-secondary-label"
+                      ProgressBar(label=activeLabel, amount=livePercent)
+                  button class=Primary press=saveAll testId="save-all" disabled=(ready.length == 0 or exporting)
+                    image "symbol:sf/folder" alt="" aria-hidden=true width=14 height=14
+                    text (ready.length == 0 ? "Save to Folder…" : `Save ${ready.length} to Folder…`)
 
-component TrimRange
+component ImportControls
   props
-    value: number
-    lower: number
-    upper: number
-  slot
-  derive fraction = upper > lower ? (value - lower) / (upper - lower) : 0
-  derive position = `${min(100, max(0, fraction * 100))}%`
-
+    prominent: bool
+    url: string
+    chooseFiles: action
+    editLink: action
+    importLink: action
   view
-    box flex=1 min-width=0 height=20 position="relative"
-      children
-      box position="absolute" inset="2px 0px" background-color="-exact-background" aria-hidden=true pointer-events="none"
-        box position="absolute" left=7 right=7 top="50%" margin-top=-2 height=4 border-radius=2 background-color="-exact-tertiary-label"
-          box width=position height="100%" border-radius=2 background-color="AccentColor"
-          box position="absolute" left=position top=3 margin-left=-6 margin-top=-6 width=12 height=12 border-radius=6 background-color="#00000030"
-          box position="absolute" left=position top=2 margin-left=-6 margin-top=-6 width=12 height=12 box-sizing="border-box" border-radius=6 background-color="white" border="1px solid #a3a3a9"
+    row testId="import-controls" width="100%" max-width="39rem" gap=9 align-items="center"
+      button class=(prominent ? Primary : Outlined) press=chooseFiles testId="browse"
+        image "symbol:sf/folder" alt="" aria-hidden=true width=14 height=14
+        text "Choose Files…"
+      text "or" color="-exact-secondary-label" font-size=12
+      input id="instagram-link" testId="instagram-link" type="text" aria-label="Instagram post or Reel link" placeholder="Instagram post or Reel link" value=url input=editLink submit=importLink flex=1 min-width=0 height=36
+      button class=Outlined press=importLink testId="add-link" disabled=(url.trim() == "")
+        text "Import Link"
+
+component ProgressBar
+  props
+    label: string
+    amount: number
+  view
+    row testId="conversion-progress" width="100%" align-items="center" gap=6
+      if amount >= 0
+        progress value=amount max=100 aria-label=label flex=1 min-width=0
+        text `${amount}%` font-size=11 color="-exact-secondary-label" font-variant-numeric="tabular-nums"
+      else
+        progress aria-label=label flex=1 min-width=0
+
+style Primary
+  appearance = "none"
+  display = "flex"
+  gap = 7
+  flex-shrink = 0
+  min-height = 34
+  padding = "5px 13px"
+  align-items = "center"
+  justify-content = "center"
+  border-radius = 7
+  font-size = 13
+  font-weight = 620
+  color = "sticker.on-accent"
+  background-color = "sticker.accent"
+  :hover
+    background-color = "sticker.accent-hover"
+  :active
+    opacity = 0.82
+  :focus-visible
+    outline = "2px solid sticker.accent"
+    outline-offset = 2
+  :disabled
+    opacity = 0.45
+
+style Outlined
+  appearance = "none"
+  display = "flex"
+  gap = 6
+  flex-shrink = 0
+  min-height = 33
+  padding = "4px 11px"
+  align-items = "center"
+  justify-content = "center"
+  border-radius = 7
+  border = "1px solid -exact-separator"
+  color = "-exact-label"
+  background-color = "-exact-background"
+  font-size = 12
+  font-weight = 580
+  :hover
+    background-color = "-exact-secondary-background"
+  :active
+    opacity = 0.7
+  :focus-visible
+    outline = "2px solid sticker.accent"
+    outline-offset = 2
+  :disabled
+    opacity = 0.45
+
+style Quiet
+  appearance = "none"
+  display = "flex"
+  align-items = "center"
+  min-height = 20
+  color = "sticker.accent-text"
+  font-size = 11
+  font-weight = 610
+  :hover
+    text-decoration = "underline"
+  :focus-visible
+    outline = "2px solid sticker.accent"
+    outline-offset = 2
+  :disabled
+    opacity = 0.45
+
+style FileButton
+  appearance = "none"
+  display = "flex"
+  align-items = "center"
+  width = "100%"
+  box-sizing = "border-box"
+  min-height = 51
+  padding = "6px 7px"
+  border-radius = 8
+  :hover
+    background-color = "sticker.selection-hover"
+  :checked
+    background-color = "sticker.selection"
+  :focus-visible
+    outline = "2px solid sticker.accent"
+    outline-offset = -2
+
+style PreviewPlayback
+  appearance = "none"
+  display = "flex"
+  align-items = "center"
+  justify-content = "center"
+  width = 27
+  height = 27
+  border-radius = 14
+  background-color = "sticker.timeline-mask"
+  color = "sticker.on-accent"
+  :focus-visible
+    outline = "2px solid sticker.accent"
+    outline-offset = 2

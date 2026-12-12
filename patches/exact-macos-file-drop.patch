@@ -1,0 +1,37 @@
+diff --git a/host/apple/Sources/ExactKit/Mac/FileDragDestinationsMac.swift b/host/apple/Sources/ExactKit/Mac/FileDragDestinationsMac.swift
+index ef200b44..c15b1f82 100644
+--- a/host/apple/Sources/ExactKit/Mac/FileDragDestinationsMac.swift
++++ b/host/apple/Sources/ExactKit/Mac/FileDragDestinationsMac.swift
+@@ -114,5 +114,5 @@ extension Presenter {
+             clip.registeredTypes = desiredTypes
+         }
+-        for view in views.values where !view.handlers.isDisjoint(with: FileDrag.events) || view.props["springload"] != nil || !view.registeredDraggedTypes.isEmpty {
++        for view in views.values {
+             view.syncDropTypes(types: desiredTypes)
+         }
+diff --git a/host/apple/Sources/ExactKit/Mac/MouseEventsMac.swift b/host/apple/Sources/ExactKit/Mac/MouseEventsMac.swift
+index 60b1b935..64138d7d 100644
+--- a/host/apple/Sources/ExactKit/Mac/MouseEventsMac.swift
++++ b/host/apple/Sources/ExactKit/Mac/MouseEventsMac.swift
+@@ -568,14 +568,15 @@ extension NodeView {
+     /// A node that hears `drop`, `dragenter`, `dragover` or `dragleave`, or
+     /// declares `springload`, is a destination for the presenter's drag types
+-    /// (FileDragMac.swift, LLP 1094.002 D4, D5), unless a scroller's clip view
+-    /// that is a destination holds it, which is then the drag's one
+-    /// destination there (LLP 1094.000 D15); one that no longer does gives
+-    /// them back to whatever is under it.
++    /// (FileDragMac.swift, LLP 1094.002 D4, D5). On the page AppKit can
++    /// deliver a file drag to the hit view inside an authored drop target.
++    /// Nested scrollers still handle drops through their registered clip views.
+     func syncDropTypes(types: [NSPasteboard.PasteboardType]? = nil) {
+-        let clipped = (enclosingScrollView?.contentView as? DropClipView)?.isDestination == true
++        let inPage = presenter.map { enclosingScrollView === $0.viewport } ?? false
++        let clipped = !inPage && (enclosingScrollView?.contentView as? DropClipView)?.isDestination == true
+         let wants = !handlers.isDisjoint(with: FileDrag.events) || props["springload"] != nil
++            || (inPage && Self.dropTarget(self) != nil)
+         let wanted = types ?? (presenter?.registeredDragTypes.isEmpty == false ? presenter!.registeredDragTypes : FileDrag.baseTypes)
+         if wants, !clipped {
+-            if registeredDraggedTypes != wanted { registerForDraggedTypes(wanted) }
++            if Set(registeredDraggedTypes) != Set(wanted) { registerForDraggedTypes(wanted) }
+         } else if !registeredDraggedTypes.isEmpty {
+             unregisterDraggedTypes()

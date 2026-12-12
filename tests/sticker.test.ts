@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   availableFilename, convertSticker, instagramURL, makeTrimPreview, prepareMedia,
-  stickerFilename, validateSticker, type Stage, type Workspace,
+  progressPercent, stickerFilename, validateSticker, type Stage, type Workspace,
 } from "../src/sticker.ts";
 
 let dir: string;
@@ -51,6 +51,16 @@ async function media(name: string) {
 }
 
 describe("sticker conversion", () => {
+  test("reports completed FFmpeg samples for the current pass", () => {
+    const encoding = { stage: "Converting", attempt: 2, frames: 24 } as const;
+    const preview = { stage: "Preparing preview", seconds: 8 } as const;
+    expect(progressPercent("", encoding)).toBe(0);
+    expect(progressPercent("frame=6\r\nprogress=continue\r\nframe=12\nframe=2", encoding)).toBe(50);
+    expect(progressPercent("frame=24\nprogress=continue\n", encoding)).toBe(99);
+    expect(progressPercent("frame=24\nprogress=end\n", encoding)).toBe(100);
+    expect(progressPercent("out_time_us=2000000\n", preview)).toBe(25);
+  });
+
   test("uses the chosen part of a long clip", async () => {
     const video = await media("split.mp4");
     expect(video.duration).toBe(5);

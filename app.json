@@ -7,8 +7,8 @@
         { "from": "media-tools/licenses", "to": "Resources/MediaTools" }
       ],
       "window": {
-        "width": 900,
-        "height": 700,
+        "width": 1040,
+        "height": 735,
         "minWidth": 680,
         "minHeight": 570
       }
@@ -22,11 +22,20 @@
   "$schema": ".exact/checkout/scripts/app.schema.json",
   "name": "autosticker",
   "short_name": "autosticker",
+  "icons": [
+    { "src": "assets/app-icon.png", "sizes": "1024x1024", "type": "image/png" }
+  ],
   "id": "com.jling.autosticker",
   "start_url": "/",
   "display": "standalone",
   "app": {
     "id": "com.jling.autosticker",
     "name": "autosticker"
+  },
+  "variants": {
+    "dev": {
+      "idSuffix": ".dev",
+      "name": "autosticker Dev"
+    }
   }
 }

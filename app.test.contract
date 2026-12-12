@@ -1,8 +1,17 @@
 test "start with the import controls" on macos
   clock settle
   expect tree has "drop-zone"
+  expect tree has "import-controls"
   expect tree has "instagram-link"
-  expect disabled "save-all"
+  expect tree has "browse"
+
+test "leave the Instagram field when clicking the background" on macos
+  clock settle
+  expect focused "root"
+  tap "instagram-link"
+  expect focused "instagram-link"
+  tap "root" at 100 100
+  expect focused "root"
 
 test "a failed Instagram link appears in the queue" on macos
   type "instagram-link" "https://example.com/reel/bad/"
@@ -11,3 +20,6 @@ test "a failed Instagram link appears in the queue" on macos
   clock settle
   clock data
   expect text "status-input-0" == "Paste a link to an Instagram post or Reel."
+  expect tree has "import-controls"
+  expect tree has "instagram-link"
+  expect tree has "browse"

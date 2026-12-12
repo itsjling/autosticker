@@ -257,7 +257,8 @@ export async function convertSticker(
 }
 
 export function stickerFilename(name: string): string {
-  const stem = name.replace(/\.[^.]+$/, "").replace(/[\u0000-\u001f/:\\]/g, "-").replace(/^\.+/, "").trim();
+  const stem = name.replace(/\.[^.]+$/, "").replace(/(?:\.apng)+$/i, "")
+    .replace(/[\u0000-\u001f/:\\]/g, "-").replace(/^\.+/, "").trim();
   return `${Array.from(stem).slice(0, 60).join("") || "sticker"}${STICKER_EXTENSION}`;
 }
 

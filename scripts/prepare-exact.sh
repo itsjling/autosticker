@@ -7,7 +7,8 @@ if [ ! -f "$checkout/scripts/app-cli.mjs" ]; then
     bun exact.mjs --help >/dev/null
 fi
 
-patch="$PWD/patches/exact-macos-file-drop.patch"
-if ! git -C "$checkout" apply --reverse --check "$patch" 2>/dev/null; then
-    git -C "$checkout" apply "$patch"
-fi
+for patch in "$PWD"/patches/exact-macos-*.patch; do
+    if ! git -C "$checkout" apply --reverse --check "$patch" 2>/dev/null; then
+        git -C "$checkout" apply "$patch"
+    fi
+done

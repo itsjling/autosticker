@@ -1,0 +1,21 @@
+diff --git a/host/apple/Sources/ExactPickers/SaveFile.swift b/host/apple/Sources/ExactPickers/SaveFile.swift
+index 242235fe..46dff826 100644
+--- a/host/apple/Sources/ExactPickers/SaveFile.swift
++++ b/host/apple/Sources/ExactPickers/SaveFile.swift
+@@ -176,9 +176,14 @@ extension Picker {
+         let issued = issued ?? SessionLease(session)
+         let panel = NSSavePanel()
+-        panel.nameFieldStringValue = name
+         if let startIn { panel.directoryURL = startIn }
+         panel.canCreateDirectories = true
+         let ext = (name as NSString).pathExtension
+-        if !ext.isEmpty, let type = UTType(filenameExtension: ext) { panel.allowedContentTypes = [type] }
++        if !ext.isEmpty, let type = UTType(filenameExtension: ext) {
++            panel.allowedContentTypes = [type]
++            panel.isExtensionHidden = false
++            panel.nameFieldStringValue = (name as NSString).deletingPathExtension
++        } else {
++            panel.nameFieldStringValue = name
++        }
+         let finish: (NSApplication.ModalResponse) -> Void = { [weak self, weak panel] response in
+             guard let self else { done(); return }

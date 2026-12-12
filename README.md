@@ -25,7 +25,7 @@ If you installed Swift as a separate toolchain, prefix the build command with `T
 
 Use `bun run dev` for live reload. Local builds use **autosticker Dev** and the bundle ID `com.jling.autosticker.dev`, so the development app has its own settings and can run beside the release. Exact ad-hoc signs the development app for local use without a Developer ID certificate.
 
-The macOS build commands apply a small Finder drag-and-drop patch to the pinned Exact checkout. For direct Exact builds, run `bun run prepare:mac` first and use `EXACT_IDENTITY=- bun exact.mjs mac --variant dev`.
+The macOS build commands patch Finder drag-and-drop and Save As filename handling in the pinned Exact checkout. For direct Exact builds, run `bun run prepare:mac` first and use `EXACT_IDENTITY=- bun exact.mjs mac --variant dev`.
 
 ## Sign and release a macOS build
 
@@ -53,7 +53,9 @@ Attach `.exact/ffmpeg-packaging/autosticker-media-tools-source.tar` with the DMG
 
 ## Use the app
 
-Drop files on the window, use **Choose Files…**, or paste an Instagram link beside the file picker. For a video over three seconds, drag the filmstrip handles or enter **Start** and **End** times. Use **Play Selection** to check the clip, then click **Make Sticker**. The progress bar shows the current conversion pass. Select a finished sticker and choose **Save As…**, or use **Save to Folder…** to export all ready stickers.
+Drop files on the window, or open **New Sticker** to use **Choose Files…** or paste an Instagram link. For a video over three seconds, drag the filmstrip handles or enter **Start** and **End** times. Use **Play Selection** to check the clip, then click **Make Sticker**. Click **Cancel** during conversion to stop and edit the clip again. Images pause and can be resumed.
+
+The **Stickers** sidebar shows each item's progress and keeps your stickers and drafts across launches. Command-click to select individual stickers, or Shift-click to select a range. **Download** exports the ready stickers in the selection. **Delete** removes the selected items and their files from the app's library. Copies you export stay in their destination folder.
 
 ## Core and checks
 

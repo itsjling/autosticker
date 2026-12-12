@@ -127,6 +127,7 @@ describe("sticker conversion", () => {
 
   test("keeps output names distinct on a case-insensitive destination", () => {
     expect(stickerFilename("Portrait.heic")).toBe("Portrait.apng");
+    expect(stickerFilename("thegoat.APNG.apng")).toBe("thegoat.apng");
     expect(availableFilename("Portrait.apng", new Set(["portrait.apng", "portrait 2.apng"]))).toBe("Portrait 3.apng");
   });
 });

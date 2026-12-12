@@ -1,4 +1,6 @@
 test "start with the import controls" on macos
+  clock data
+  clock +5
   clock settle
   expect tree has "drop-zone"
   expect tree has "import-controls"
@@ -6,6 +8,8 @@ test "start with the import controls" on macos
   expect tree has "browse"
 
 test "leave the Instagram field when clicking the background" on macos
+  clock data
+  clock +5
   clock settle
   expect focused "root"
   tap "instagram-link"
@@ -13,13 +17,34 @@ test "leave the Instagram field when clicking the background" on macos
   tap "root" at 100 100
   expect focused "root"
 
+test "dismiss and reopen New Sticker without creating a job" on macos
+  clock data
+  clock +5
+  tap "cancel-new-sticker"
+  expect tree missing "import-controls"
+  expect tree has "new-sticker"
+  expect text "stickers-heading" == "Stickers"
+  expect tree missing "save-all"
+  tap "new-sticker"
+  expect tree has "import-controls"
+  type "instagram-link" key "Escape"
+  expect tree missing "import-controls"
+  expect state jobs == []
+
 test "a failed Instagram link appears in the queue" on macos
+  clock data
+  clock +5
   type "instagram-link" "https://example.com/reel/bad/"
   tap "add-link"
   clock +1
   clock settle
   clock data
+  clock +1
+  clock data
   expect text "status-input-0" == "Paste a link to an Instagram post or Reel."
+  expect tree missing "import-controls"
+  tap "new-sticker"
   expect tree has "import-controls"
-  expect tree has "instagram-link"
-  expect tree has "browse"
+  expect text "status-input-0" == "Paste a link to an Instagram post or Reel."
+  tap "cancel-new-sticker"
+  expect tree missing "import-controls"

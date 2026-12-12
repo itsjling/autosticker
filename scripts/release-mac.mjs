@@ -76,7 +76,9 @@ async function release() {
     run(["hdiutil", "create", "-volname", manifest.app.name, "-srcfolder", volume, "-format", "UDZO", "-quiet", image]);
     run(["codesign", "--sign", identity, "--timestamp", image]);
     run(["asc", "notarization", "submit", "--file", image, "--wait"]);
-    run(["asc", "notarization", "staple", "--file", image, "--confirm"]);
+    run(["xcrun", "stapler", "staple", image]);
+    run(["xcrun", "stapler", "validate", image]);
+    run(["codesign", "--verify", "--strict", image]);
     run(["spctl", "--assess", "--type", "open", "--context", "context:primary-signature", "--verbose=2", image]);
     linkSync(image, output);
   } catch (error) {

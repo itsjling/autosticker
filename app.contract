@@ -100,7 +100,7 @@ fn jobProgress(j: Job, updates: JobUpdate[]): number = match jobUpdate(j, update
 fn jobEncoding(j: Job, updates: JobUpdate[]): EncodeSettings = match jobUpdate(j, updates) { case some(update) => update.encoding, case none => emptyEncoding() }
 fn paletteLabel(colors: number): string = colors == 0 ? "No palette cap" : `${colors}-color cap`
 fn encodingLabel(attempt: number, encoding: EncodeSettings, separator: string): string =
-  encoding.size == 0 ? `(${attempt}) Trying…` : `(${attempt}) Trying ${encoding.size} × ${encoding.size} · ${encoding.fps} fps${separator}${paletteLabel(encoding.colors)}`
+  encoding.size == 0 ? `(${attempt}) Trying…` : encoding.fps == 0 ? `(${attempt}) Trying ${encoding.size} × ${encoding.size}${separator}${paletteLabel(encoding.colors)}` : `(${attempt}) Trying ${encoding.size} × ${encoding.size} · ${encoding.fps} fps${separator}${paletteLabel(encoding.colors)}`
 fn jobLabel(j: Job, updates: JobUpdate[], separator: string): string = j.state == "reading" ? (j.isLink ? "Downloading…" : "Reading…") : j.state == "trim" ? `Choose clip · ${seconds(j.duration)}` : j.state == "preparing" ? "Preparing preview…" : j.state == "filmstrip" ? "Building filmstrip…" : j.state == "checking" ? "Checking sticker…" : j.state == "encoding" ? encodingLabel(j.attempt, jobEncoding(j, updates), separator) : j.state == "paused" ? "Paused" : j.state == "ready" ? `Ready · ${kilobytes(j.bytes)}` : j.state == "failed" ? j.error : "Queued"
 fn seconds(value: number): string = `${formatNumber(value, "decimal", 2)} s`
 fn kilobytes(bytes: number): string = `${round(bytes / 1000)} KB`
@@ -158,7 +158,7 @@ component Autosticker
   resource appUpdates = updateState() as shape AppUpdates else empty(available=false)
   resource library = readLibrary() as shape Library else empty(jobs=[], session="", nextId=0, error="") transient
   resource updates = processJob(job, jobKey(job)) for job in running key=jobKey(job) as shape JobUpdate
-  resource suggested = saveName(selected.name) when selected.state == "ready" as shape Message else empty(text="sticker.apng")
+  resource suggested = saveName(selected.name) when selected.state == "ready" as shape Message else empty(text="sticker.png")
   mutation updateCheck as shape AppUpdates
   mutation batch as shape BatchSave then didSaveBatch
   mutation history as shape LibrarySave queue then didSaveLibrary
@@ -616,8 +616,9 @@ component Autosticker
                           button class=PreviewPlayback press=toggleSticker testId="sticker-playback" aria-label=(stickerPlaying ? "Stop sticker preview" : "Play sticker preview") position="absolute" left=9 bottom=9
                             image (stickerPlaying ? "symbol:stop-fill" : "symbol:play-fill") alt="" aria-hidden=true width=11 height=11
                     row align-items="center" gap=6
-                      image "symbol:repeat" alt="" aria-hidden=true width=14 height=14 color="-exact-secondary-label"
-                      text `${seconds(selected.length)} loop · ${selected.width} × ${selected.width} · APNG · ${kilobytes(selected.bytes)}` testId="sticker-stats" font-size=12 font-variant-numeric="tabular-nums" color="-exact-secondary-label" text-align="center"
+                      if selected.length > 0
+                        image "symbol:repeat" alt="" aria-hidden=true width=14 height=14 color="-exact-secondary-label"
+                      text (selected.length > 0 ? `${seconds(selected.length)} loop · ${selected.width} × ${selected.width} · APNG · ${kilobytes(selected.bytes)}` : `${selected.width} × ${selected.width} · PNG · ${kilobytes(selected.bytes)}`) testId="sticker-stats" font-size=12 font-variant-numeric="tabular-nums" color="-exact-secondary-label" text-align="center"
                     if not selected.still and selected.preview == ""
                       text "Playback is unavailable. You can still save the sticker." font-size=11 color="-exact-secondary-label" text-align="center"
                     row gap=8 align-items="center"
@@ -675,7 +676,7 @@ component NewSticker
       column flex=1 min-height=0 align-self="stretch" align-items="center" justify-content="center" gap=10 padding=20 border-radius=16 border-width=2 border-style="dashed" border-color="sticker.drop-border" background-color=(overDrop ? "sticker.drop-hover" : "sticker.drop")
         image "assets/orange-sticker.png" alt="" aria-hidden=true pointer-events="none" width=164 height=164 flex-shrink=1 min-height=48 object-fit="contain"
         text "Drop files here" testId="preview-placeholder" role="heading" aria-level=1 text-align="center" font-size=28 font-weight=730 letter-spacing=-0.7
-        text "Turn images, GIFs and videos into looping stickers for Signal." font-size=14 color="-exact-secondary-label" text-align="center"
+        text "Turn images, GIFs and videos into stickers for Signal." font-size=14 color="-exact-secondary-label" text-align="center"
         row testId="import-controls" width=(instagramImport ? "100%" : "auto") max-width="39rem" gap=9 align-items="center" margin-top=4
           button class=Primary press=chooseFiles testId="browse"
             image "symbol:sf/folder" alt="" aria-hidden=true width=14 height=14
@@ -686,7 +687,7 @@ component NewSticker
             button class=Outlined press=importLink testId="add-link" disabled=(url.trim() == "")
               text "Import Link"
       row width="100%" align-items="center" gap=10
-        text "Square APNG  ·  Up to 3 seconds  ·  Under 300,000 bytes each" flex=1 min-width=0 font-size=12 color="-exact-secondary-label" text-align="center"
+        text "Square PNG & APNG  ·  Up to 3 seconds  ·  Under 300,000 bytes each" flex=1 min-width=0 font-size=12 color="-exact-secondary-label" text-align="center"
         button class=Outlined press=cancel testId="cancel-new-sticker" min-height=25 padding="2px 9px"
           text "Cancel"
 

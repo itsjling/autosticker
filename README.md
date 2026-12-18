@@ -1,6 +1,6 @@
 # autosticker
 
-autosticker converts images and videos to looping Signal stickers on macOS. Every export is a square APNG under 300,000 bytes and at most three seconds long.
+autosticker converts images and videos to Signal stickers on macOS. Every export is a square `.png` (static PNG for images, looping APNG for animations) under 300,000 bytes and at most three seconds long.
 
 ## Install on macOS
 

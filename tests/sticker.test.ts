@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { copyFile, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import {
   availableFilename, convertSticker, instagramURL, makeTrimPreview, prepareMedia,
   progressPercent, stickerFilename, validateSticker, type Stage, type Workspace,
@@ -96,12 +96,102 @@ describe("sticker conversion", () => {
     expect(() => validateSticker(bytes.subarray(0, bytes.length - 12))).toThrow();
   }, 120_000);
 
-  test("exports a still as a looping APNG", async () => {
+  test("exports a still as a static PNG and strips EXIF metadata", async () => {
     const photo = await media("photo.png");
     expect(photo.still).toBe(true);
     const result = await convertSticker(workspace, photo, "still.png");
-    expect(result.duration).toBe(1);
+    expect(result.duration).toBe(0);
     expect(result.width).toBe(512);
+    const stillBytes = await workspace.read("still.png");
+    expect(Buffer.from(stillBytes).includes(Buffer.from("acTL"))).toBe(false);
+    expect(validateSticker(stillBytes, { animated: false }).duration).toBe(0);
+    expect(() => validateSticker(stillBytes, { animated: true })).toThrow();
+
+    await copyFile(resolve("assets/orange-sticker.png"), join(dir, "with-exif.png"));
+    const exifSource = await workspace.read("with-exif.png");
+    expect(Buffer.from(exifSource).includes(Buffer.from("eXIf"))).toBe(true);
+    const cleaned = await convertSticker(workspace, await media("with-exif.png"), "cleaned.png");
+    expect(cleaned.duration).toBe(0);
+    const cleanedBytes = await workspace.read("cleaned.png");
+    expect(Buffer.from(cleanedBytes).includes(Buffer.from("eXIf"))).toBe(false);
+  });
+
+  test("reads real duration of APNG inputs and trims without adding a frozen tail", async () => {
+    await run("ffmpeg", [
+      "-v", "error", "-f", "lavfi", "-i", "color=red:s=64x64:r=10:d=1",
+      "-plays", "0", "-f", "apng", "one-sec.png",
+    ]);
+    await run("ffmpeg", [
+      "-v", "error", "-f", "lavfi", "-i", "color=red:s=64x64:r=10:d=2",
+      "-f", "lavfi", "-i", "color=blue:s=64x64:r=10:d=3",
+      "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0",
+      "-plays", "0", "-f", "apng", "five-sec.apng",
+    ]);
+
+    const shortApng = await media("one-sec.png");
+    expect(shortApng.still).toBe(false);
+    expect(shortApng.duration).toBeCloseTo(1, 2);
+    const shortSticker = await convertSticker(workspace, shortApng, "short-out.png");
+    expect(shortSticker.duration).toBeCloseTo(1, 2);
+
+    const longApng = await media("five-sec.apng");
+    expect(longApng.still).toBe(false);
+    expect(longApng.duration).toBeCloseTo(5, 2);
+    const longSticker = await convertSticker(workspace, longApng, "long-out.png", { start: 2.1, duration: 2 });
+    expect(longSticker.duration).toBeCloseTo(2, 2);
+    const longBytes = await workspace.read("long-out.png");
+    expect(validateSticker(longBytes, { animated: true }).duration).toBeCloseTo(2, 2);
+    expect(() => validateSticker(longBytes, { animated: false })).toThrow();
+  }, 120_000);
+
+  test("rejects malformed APNG chunk order and zero-duration animations", async () => {
+    const chunk = (type: string, payload: Uint8Array): Uint8Array => {
+      const out = new Uint8Array(12 + payload.length);
+      const view = new DataView(out.buffer);
+      view.setUint32(0, payload.length);
+      for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i);
+      out.set(payload, 8);
+      return out;
+    };
+    const concat = (...parts: Uint8Array[]) => {
+      const out = new Uint8Array(parts.reduce((sum, p) => sum + p.length, 0));
+      let off = 0;
+      for (const part of parts) { out.set(part, off); off += part.length; }
+      return out;
+    };
+    const sig = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const ihdrPayload = new Uint8Array(13);
+    new DataView(ihdrPayload.buffer).setUint32(0, 64);
+    new DataView(ihdrPayload.buffer).setUint32(4, 64);
+    const ihdr = chunk("IHDR", ihdrPayload);
+    const actlPayload = new Uint8Array(8);
+    new DataView(actlPayload.buffer).setUint32(0, 2);
+    const actl = chunk("acTL", actlPayload);
+    const makeFctl = (seq: number, num: number, den: number) => {
+      const p = new Uint8Array(26);
+      const v = new DataView(p.buffer);
+      v.setUint32(0, seq);
+      v.setUint32(4, 64);
+      v.setUint32(8, 64);
+      v.setUint16(20, num);
+      v.setUint16(22, den);
+      return chunk("fcTL", p);
+    };
+    const idat = chunk("IDAT", new Uint8Array([1, 2, 3, 4]));
+    const fdat = chunk("fdAT", new Uint8Array([0, 0, 0, 2, 1, 2, 3, 4]));
+    const iend = chunk("IEND", new Uint8Array(0));
+
+    // Valid APNG with delay_den = 0 (spec treats 0 as 100 -> 50/100 + 50/100 = 1s)
+    const validDenZero = concat(sig, ihdr, actl, makeFctl(0, 50, 0), idat, makeFctl(1, 50, 0), fdat, iend);
+    expect(validateSticker(validDenZero, { animated: true }).duration).toBeCloseTo(1, 5);
+
+    // Invalid: acTL appears after IDAT
+    const actlAfterIdat = concat(sig, ihdr, idat, actl, makeFctl(0, 50, 100), makeFctl(1, 50, 100), fdat, iend);
+    expect(() => validateSticker(actlAfterIdat)).toThrow();
+
+    // Invalid: delay_num = 0 on all frames -> 0 duration
+    const zeroDelay = concat(sig, ihdr, actl, makeFctl(0, 0, 100), idat, makeFctl(1, 0, 100), fdat, iend);
+    expect(() => validateSticker(zeroDelay)).toThrow();
   });
 
   test("accepts post and Reel links and rejects lookalike hosts", () => {
@@ -156,8 +246,9 @@ describe("sticker conversion", () => {
   });
 
   test("keeps output names distinct on a case-insensitive destination", () => {
-    expect(stickerFilename("Portrait.heic")).toBe("Portrait.apng");
-    expect(stickerFilename("thegoat.APNG.apng")).toBe("thegoat.apng");
-    expect(availableFilename("Portrait.apng", new Set(["portrait.apng", "portrait 2.apng"]))).toBe("Portrait 3.apng");
+    expect(stickerFilename("Portrait.heic")).toBe("Portrait.png");
+    expect(stickerFilename("thegoat.APNG.apng")).toBe("thegoat.png");
+    expect(stickerFilename("thegoat.PNG.png")).toBe("thegoat.png");
+    expect(availableFilename("Portrait.png", new Set(["portrait.png", "portrait 2.png"]))).toBe("Portrait 3.png");
   });
 });

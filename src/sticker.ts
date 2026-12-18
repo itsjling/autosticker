@@ -1,6 +1,6 @@
 export const MAX_BYTES = 300_000;
 export const MAX_SECONDS = 3;
-const STICKER_EXTENSION = ".apng";
+const STICKER_EXTENSION = ".png";
 
 export type Source =
   | { kind: "file"; path: string; name: string }
@@ -74,7 +74,7 @@ function positive(value: unknown): number {
   return Number.isFinite(number) && number > 0 ? number : 0;
 }
 
-export function inspectMedia(probe: string, path: string, name: string): Media {
+function probeMedia(probe: string, path: string, name: string): { media: Media; formatName: string; hasDuration: boolean } {
   const parsed: unknown = JSON.parse(probe);
   const { streams, format } = record(parsed);
   const stream = Array.isArray(streams)
@@ -88,7 +88,108 @@ export function inspectMedia(probe: string, path: string, name: string): Media {
   const still = positive(stream.nb_frames) === 1 || formatName.endsWith("_pipe")
     || formatName === "image2" || formatName === "image2pipe";
   const duration = positive(stream.duration) || positive(container.duration);
-  return { path, name, still, duration: still ? 0 : duration || MAX_SECONDS };
+  return {
+    media: { path, name, still, duration: still ? 0 : duration || MAX_SECONDS },
+    formatName,
+    hasDuration: duration > 0,
+  };
+}
+
+export function inspectMedia(probe: string, path: string, name: string): Media {
+  return probeMedia(probe, path, name).media;
+}
+
+type ParsedPNG = {
+  width: number;
+  height: number;
+  end: boolean;
+  invalidChunk: boolean;
+  idatCount: number;
+  actlCount: number;
+  frameCount: number;
+  plays: number;
+  fctlCount: number;
+  fdatCount: number;
+  duration: number;
+};
+
+function parsePNG(data: Uint8Array): ParsedPNG | null {
+  const bytes = data.byteLength;
+  const view = new DataView(data.buffer, data.byteOffset, bytes);
+  if (bytes < 33 || view.getUint32(0) !== 0x89504e47 || view.getUint32(4) !== 0x0d0a1a0a
+      || view.getUint32(8) !== 13 || view.getUint32(12) !== 0x49484452) {
+    return null;
+  }
+  const width = view.getUint32(16);
+  const height = view.getUint32(20);
+  let invalidChunk = false;
+  let idatCount = 0;
+  let actlCount = 0;
+  let frameCount = 0;
+  let plays = 0;
+  let fctlCount = 0;
+  let fdatCount = 0;
+  let duration = 0;
+  let end = false;
+  for (let offset = 8; offset + 12 <= bytes;) {
+    const length = view.getUint32(offset);
+    const kind = view.getUint32(offset + 4);
+    const start = offset + 8;
+    const next = start + length + 4;
+    if (next > bytes) break;
+    if (kind === 0x49444154) {
+      idatCount++;
+    } else if (kind === 0x6163544c) {
+      if (length !== 8 || actlCount > 0 || idatCount > 0) {
+        invalidChunk = true;
+      } else {
+        frameCount = view.getUint32(start);
+        plays = view.getUint32(start + 4);
+      }
+      actlCount++;
+    } else if (kind === 0x6663544c) {
+      if (length !== 26) {
+        invalidChunk = true;
+      } else {
+        fctlCount++;
+        duration += view.getUint16(start + 20) / (view.getUint16(start + 22) || 100);
+      }
+    } else if (kind === 0x66644154) {
+      if (length < 4 || idatCount === 0) invalidChunk = true;
+      else fdatCount++;
+    } else if (kind === 0x49454e44) {
+      end = length === 0 && next === bytes;
+      break;
+    }
+    offset = next;
+  }
+  return {
+    width, height, end, invalidChunk, idatCount, actlCount, frameCount, plays, fctlCount, fdatCount,
+    duration: Math.round(duration * 1e9) / 1e9,
+  };
+}
+
+function inspectAnimatedWebP(data: Uint8Array): { frames: number; duration: number } | null {
+  const bytes = data.byteLength;
+  const view = new DataView(data.buffer, data.byteOffset, bytes);
+  if (bytes < 12 || view.getUint32(0) !== 0x52494646 || view.getUint32(8) !== 0x57454250) {
+    return null;
+  }
+  let frames = 0;
+  let durationMs = 0;
+  for (let offset = 12; offset + 8 <= bytes;) {
+    const kind = view.getUint32(offset);
+    const length = view.getUint32(offset + 4, true);
+    const start = offset + 8;
+    const next = start + length + (length & 1);
+    if (start + length > bytes) break;
+    if (kind === 0x414e4d46 && length >= 16) {
+      frames++;
+      durationMs += data[start + 12]! | (data[start + 13]! << 8) | (data[start + 14]! << 16);
+    }
+    offset = next;
+  }
+  return { frames, duration: Math.round(durationMs) / 1000 };
 }
 
 async function downloadInstagram(workspace: Workspace, url: string): Promise<string[]> {
@@ -153,7 +254,27 @@ export async function prepareMedia(workspace: Workspace, source: Source): Promis
         "-v", "error", "-protocol_whitelist", "file,pipe",
         "-show_format", "-show_streams", "-of", "json", "-i", file.path,
       ]);
-      media.push(inspectMedia(result, file.path, file.name));
+      const probed = probeMedia(result, file.path, file.name);
+      let item = probed.media;
+      if (!item.still && !probed.hasDuration && (probed.formatName === "apng" || probed.formatName === "webp_anim")) {
+        const bytes = await workspace.read(file.path);
+        if (probed.formatName === "apng") {
+          const png = parsePNG(bytes);
+          if (png && png.actlCount === 1 && png.frameCount >= 2 && png.fctlCount > 0) {
+            if (png.duration > 0) item = { ...item, duration: png.duration };
+          } else if (png && png.idatCount > 0) {
+            item = { ...item, still: true, duration: 0 };
+          }
+        } else {
+          const webp = inspectAnimatedWebP(bytes);
+          if (webp && webp.frames >= 2) {
+            if (webp.duration > 0) item = { ...item, duration: webp.duration };
+          } else if (webp) {
+            item = { ...item, still: true, duration: 0 };
+          }
+        }
+      }
+      media.push(item);
     } catch (cause) {
       if (files.length === 1) {
         throw new Error("Couldn’t read this file. Check that it opens as an image or video.", { cause });
@@ -165,7 +286,7 @@ export async function prepareMedia(workspace: Workspace, source: Source): Promis
 }
 
 export function clipFor(media: Media, selection?: Clip): Clip {
-  if (media.still) return { start: 0, duration: 1 };
+  if (media.still) return { start: 0, duration: 0 };
   const { start, duration } = selection ?? { start: 0, duration: Math.min(media.duration, MAX_SECONDS) };
   if (!Number.isFinite(start) || !Number.isFinite(duration) || start < 0 || duration <= 0
       || duration > MAX_SECONDS || start + duration > media.duration + 1e-7) {
@@ -197,46 +318,39 @@ export async function makeTrimPreview(workspace: Workspace, media: Media, file: 
   await workspace.run("ffmpeg", trimPreviewArgs(media.path, file), { stage: "Preparing preview", seconds: media.duration });
 }
 
-export function validateSticker(data: Uint8Array): Omit<Sticker, "file"> {
+export function validateSticker(data: Uint8Array, options?: { animated?: boolean }): Omit<Sticker, "file"> {
   const bytes = data.byteLength;
   if (bytes >= MAX_BYTES) throw new Error("Couldn’t fit this clip under 300 KB. Try a shorter selection.");
-  const view = new DataView(data.buffer, data.byteOffset, bytes);
-  if (bytes < 33 || view.getUint32(0) !== 0x89504e47 || view.getUint32(4) !== 0x0d0a1a0a
-      || view.getUint32(12) !== 0x49484452) {
+  const png = parsePNG(data);
+  if (!png) {
     throw new Error("The encoder did not produce a PNG.");
   }
-  const width = view.getUint32(16);
-  if (width !== view.getUint32(20) || width < 10 || width > 512) {
+  if (png.width !== png.height || png.width < 10 || png.width > 512) {
     throw new Error("The sticker must be square and at most 512 × 512.");
   }
-  let frameCount = 0;
-  let delays = 0;
-  let duration = 0;
-  let end = false;
-  for (let offset = 8; offset + 12 <= bytes;) {
-    const length = view.getUint32(offset);
-    const kind = view.getUint32(offset + 4);
-    const start = offset + 8;
-    const next = start + length + 4;
-    if (next > bytes) break;
-    if (kind === 0x6163544c && length === 8) {
-      frameCount = view.getUint32(start);
-      if (view.getUint32(start + 4) !== 0) throw new Error("The sticker must loop forever.");
-    }
-    if (kind === 0x6663544c && length === 26) {
-      delays++;
-      duration += (view.getUint16(start + 20) || 1) / (view.getUint16(start + 22) || 100);
-    }
-    if (kind === 0x49454e44 && length === 0) {
-      end = next === bytes;
-      break;
-    }
-    offset = next;
+  if (!png.end || png.invalidChunk || png.idatCount === 0) {
+    throw new Error("The encoder did not produce a complete PNG.");
   }
-  if (!end || frameCount < 2 || delays !== frameCount || duration > MAX_SECONDS + 1e-7) {
+  if (png.actlCount === 0) {
+    if (png.fctlCount > 0 || png.fdatCount > 0) {
+      throw new Error("The encoder did not produce a complete PNG.");
+    }
+    if (options?.animated === true) {
+      throw new Error("The encoder didn’t produce a complete animation of up to 3 seconds.");
+    }
+    return { width: png.width, bytes, duration: 0 };
+  }
+  if (options?.animated === false) {
+    throw new Error("The encoder did not produce a static PNG.");
+  }
+  if (png.plays !== 0) {
+    throw new Error("The sticker must loop forever.");
+  }
+  if (png.frameCount < 2 || png.fctlCount !== png.frameCount || png.fdatCount === 0
+      || png.duration <= 0 || png.duration > MAX_SECONDS + 1e-7) {
     throw new Error("The encoder didn’t produce a complete animation of up to 3 seconds.");
   }
-  return { width, bytes, duration: Math.round(duration * 1e9) / 1e9 };
+  return { width: png.width, bytes, duration: png.duration };
 }
 
 export function stickerPass(media: Media, file: string, clip: Clip, attempt: number) {
@@ -245,34 +359,35 @@ export function stickerPass(media: Media, file: string, clip: Clip, attempt: num
   const { size, fps, colors } = setting;
   const margin = Math.max(3, Math.round(size / 32));
   const edge = size - 2 * margin;
-  const frames = media.still ? 2 : Math.max(2, Math.floor(clip.duration * fps + 1e-7));
-  const frameRate = media.still ? 2 : frames < 3 ? Math.max(fps, Math.ceil(frames / clip.duration)) : fps;
+  const frames = media.still ? 1 : Math.max(2, Math.floor(clip.duration * fps + 1e-7));
+  const frameRate = media.still ? 0 : frames < 3 ? Math.max(fps, Math.ceil(frames / clip.duration)) : fps;
   const timing = media.still
-    ? ["loop=loop=1:size=1:start=0", "setpts=N/(2*TB)"]
+    ? []
     : [`trim=duration=${clip.duration}`, "setpts=PTS-STARTPTS", "tpad=stop_mode=clone:stop_duration=1", `fps=${frameRate}`];
   let filter = [
     ...timing,
-    `scale=${edge}:${edge}:force_original_aspect_ratio=decrease`, "setsar=1", "format=rgba",
+    `scale=${edge}:${edge}:force_original_aspect_ratio=decrease`, "setsar=1", "format=rgba", "sidedata=mode=delete",
     `pad=${size}:${size}:(ow-iw)/2:(oh-ih)/2:color=0x00000000`,
   ].join(",");
   if (colors) {
     filter += `,split[frames][palette_input];[palette_input]palettegen=max_colors=${colors}[palette];[frames][palette]paletteuse=dither=bayer`;
   }
+  const outputArgs = media.still
+    ? ["-frames:v", "1", "-c:v", "png", "-compression_level", "9", "-update", "1", file]
+    : ["-r", String(frameRate), "-frames:v", String(frames), "-compression_level", "9", "-plays", "0", "-f", "apng", file];
   return {
     encoding: { size, fps: frameRate, colors },
-    args: [
-      ...decoder(media.path, clip.start), "-vf", filter,
-      "-r", String(frameRate), "-frames:v", String(frames), "-compression_level", "9",
-      "-plays", "0", "-f", "apng", file,
-    ],
+    args: [...decoder(media.path, clip.start), "-vf", filter, ...outputArgs],
     progress: { stage: "Converting", attempt, frames } as const,
   };
 }
 
-export async function checkSticker(workspace: Workspace, file: string): Promise<Sticker | null> {
+export async function checkSticker(
+  workspace: Workspace, file: string, options?: { animated?: boolean },
+): Promise<Sticker | null> {
   if (await workspace.size(file) >= MAX_BYTES) return null;
   await workspace.report("Checking");
-  return { file, ...validateSticker(await workspace.read(file)) };
+  return { file, ...validateSticker(await workspace.read(file), options) };
 }
 
 export async function convertSticker(
@@ -283,14 +398,14 @@ export async function convertSticker(
   for (let attempt = 1; attempt <= ENCODE_PASSES; attempt++) {
     const { args, progress } = stickerPass(media, file, clip, attempt);
     await workspace.run("ffmpeg", args, progress);
-    const sticker = await checkSticker(workspace, file);
+    const sticker = await checkSticker(workspace, file, { animated: !media.still });
     if (sticker) return sticker;
   }
   throw new Error(STICKER_SIZE_ERROR);
 }
 
 export function stickerFilename(name: string): string {
-  const stem = name.replace(/\.[^.]+$/, "").replace(/(?:\.apng)+$/i, "")
+  const stem = name.replace(/\.[^.]+$/, "").replace(/(?:\.a?png)+$/i, "")
     .replace(/[\u0000-\u001f/:\\]/g, "-").replace(/^\.+/, "").trim();
   return `${Array.from(stem).slice(0, 60).join("") || "sticker"}${STICKER_EXTENSION}`;
 }

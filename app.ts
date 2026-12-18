@@ -254,7 +254,7 @@ async function finishSticker(media: Job, storage: Storage, empty: JobUpdate["sti
   try {
     const output = stickerFilename(id);
     const job = workspace(storage, bucket);
-    const sticker = await checkSticker(job, output);
+    const sticker = await checkSticker(job, output, { animated: !still });
     if (!sticker) {
       if (attempt < ENCODE_PASSES) return { ...empty, retry: true };
       throw new Error(STICKER_SIZE_ERROR);

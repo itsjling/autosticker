@@ -1,0 +1,14 @@
+diff --git a/host/apple/compose.mjs b/host/apple/compose.mjs
+--- a/host/apple/compose.mjs
++++ b/host/apple/compose.mjs
+@@ -918,7 +918,9 @@
+ export const swiftRoot = app => resolve(app.target ?? resolve(app.dir, '.exact'), 'swift-packages', createHash('sha256').update(JSON.stringify([app.dir, app.id ?? app.manifest?.app?.id])).digest('hex').slice(0, 16));
+ function swiftRun(args, cwd) {
+   const env = { ...process.env }; delete env.SDKROOT;
+-  const result = spawnSync('swift', args, { cwd, env, encoding: 'utf8', maxBuffer: 1 << 26 });
++  const fullArgs = (args[0] === 'package' || args[0] === 'build') && !args.includes('--disable-keychain')
++    ? [args[0], '--disable-keychain', ...args.slice(1)] : args;
++  const result = spawnSync('swift', fullArgs, { cwd, env, encoding: 'utf8', maxBuffer: 1 << 26 });
+   if (result.status !== 0) throw new Error(`Swift package ${args[0]} failed:\n${result.stdout ?? ''}${result.stderr ?? result.error?.message ?? ''}`);
+   return result.stdout;
+ }

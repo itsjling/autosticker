@@ -29,6 +29,9 @@ shape Library
 shape Features
   instagramImport: bool
 
+shape AppUpdates
+  available: bool
+
 shape LibrarySave
   jobs: Job[]
   removed: Job[]
@@ -152,11 +155,16 @@ component Autosticker
   derive previewError = playbackError == "" ? trimPreview.error : playbackError
   derive playerWidth = min(previewWidth, previewHeight * trimPreview.aspect)
   resource features = buildFeatures() as shape Features else empty(instagramImport=false)
+  resource appUpdates = updateState() as shape AppUpdates else empty(available=false)
   resource library = readLibrary() as shape Library else empty(jobs=[], session="", nextId=0, error="") transient
   resource updates = processJob(job, jobKey(job)) for job in running key=jobKey(job) as shape JobUpdate
   resource suggested = saveName(selected.name) when selected.state == "ready" as shape Message else empty(text="sticker.apng")
+  mutation updateCheck as shape AppUpdates
   mutation batch as shape BatchSave then didSaveBatch
   mutation history as shape LibrarySave queue then didSaveLibrary
+
+  action checkForUpdates
+    send updateCheck = checkForUpdates()
 
   task dismissToast when toast != "" key=toastRevision
     after(3000, clearToast)
@@ -489,6 +497,8 @@ component Autosticker
       input id="file-input" display="none" change=filePicked
       input id="saved-file" display="none" change=fileSaved
       input id="folder-input" display="none" change=folderPicked
+      if appUpdates.available
+        button "Check for Updates…" -exact-menu="about" press=checkForUpdates testId="check-for-updates" position="absolute" left=0 top=0 width=0 height=0 padding=0 border-width=0 opacity=0 overflow="hidden" pointer-events="none" tabindex=-1
       if not libraryLoaded
         column flex=1 align-items="center" justify-content="center" gap=8
           if library.error != ""

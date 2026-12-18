@@ -285,6 +285,12 @@ const sources: Sources = {
   async buildFeatures() {
     return { instagramImport: instagramImportEnabled };
   },
+  updateState(_args, _store, _storage, native) {
+    return native?.available ? native.call({}) as Result<"updateState"> : { available: false };
+  },
+  checkForUpdates(_args, _store, _storage, native) {
+    return native?.available ? native.call({ check: true }) as Result<"checkForUpdates"> : { available: false };
+  },
   async readLibrary(_args, _store, storage) {
     const session = crypto.randomUUID();
     try {

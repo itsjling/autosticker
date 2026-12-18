@@ -3,6 +3,7 @@
   "private": true,
   "scripts": {
     "prepare:media": "sh scripts/prepare-media-tools.sh",
+    "prepare:sparkle": "sh scripts/prepare-sparkle-tools.sh",
     "prepare:mac": "sh scripts/prepare-exact.sh && bun run prepare:media",
     "build": "bun run prepare:mac && EXACT_IDENTITY=- bun exact.mjs mac --variant dev --link plan",
     "start": "bun run prepare:mac && EXACT_IDENTITY=- bun exact.mjs mac --variant dev --link plan --run",

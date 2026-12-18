@@ -4,7 +4,7 @@ autosticker converts images and videos to looping Signal stickers on macOS. Ever
 
 ## Install on macOS
 
-Download the DMG from [GitHub Releases](https://github.com/itsjling/autosticker/releases). Open it and drag **autosticker** into **Applications**. The app includes FFmpeg and ffprobe for converting local files.
+Download the DMG from [GitHub Releases](https://github.com/itsjling/autosticker/releases). Open it and drag **autosticker** into **Applications**. The app includes FFmpeg and ffprobe for converting local files, and checks GitHub Releases for updates automatically (or via **autosticker → Check for Updates…**).
 
 ## Build on macOS
 
@@ -23,7 +23,7 @@ If you installed Swift as a separate toolchain, prefix the build command with `T
 
 Use `bun run dev` for live reload. Local builds use **autosticker Dev** and the bundle ID `com.jling.autosticker.dev`, so the development app has its own settings and can run beside the release. Exact ad-hoc signs the development app for local use without a Developer ID certificate.
 
-The macOS build commands patch Finder drag-and-drop and Save As filename handling in the pinned Exact checkout. For direct Exact builds, run `bun run prepare:mac` first and use `EXACT_IDENTITY=- bun exact.mjs mac --variant dev`.
+The macOS build commands patch Finder drag-and-drop, Save As filename handling, and SwiftPM Keychain lookup in the pinned Exact checkout. For direct Exact builds, run `bun run prepare:mac` first and use `EXACT_IDENTITY=- bun exact.mjs mac --variant dev`.
 
 ## Sign and release a macOS build
 
@@ -40,14 +40,21 @@ The macOS build commands patch Finder drag-and-drop and Save As filename handlin
 From the project root, pass the release version and a new build number.
 
 ```sh
-TOOLCHAINS=swift ASC_PROFILE=autosticker bun run release:mac 0.1.0 1
+TOOLCHAINS=swift ASC_PROFILE=autosticker bun run release:mac 0.2.0 8
 ```
 
-Use your profile name or omit `ASC_PROFILE` to use the default. If the keychain has more than one Developer ID Application identity, run `security find-identity -v -p codesigning` and set `EXACT_DEVELOPER_ID` to the chosen identity's SHA-1. Allow Keychain access if macOS prompts for the signing key or the `asc` API key.
+Pass `--tag <tag>` if the GitHub Release tag differs from `v<version>`, and optionally `--notes <file.md>` to embed release notes in the Sparkle dialog. Use your profile name or omit `ASC_PROFILE` to use the default. If the keychain has more than one Developer ID Application identity, run `security find-identity -v -p codesigning` and set `EXACT_DEVELOPER_ID` to the chosen identity's SHA-1. Allow Keychain access if macOS prompts for the signing key, Sparkle EdDSA key (`com.jling.autosticker`), or the `asc` API key.
 
-The script builds for the Mac's architecture, signs the app and disk image, submits the disk image to Apple, staples the ticket, and checks Gatekeeper. Find the finished DMG in `target/dist/`. If Apple rejects the submission, inspect it with `asc notarization log --id SUBMISSION_ID --fetch`.
+The script builds for the Mac's architecture, signs the app (including `Sparkle.framework`) and disk image, submits the disk image to Apple, staples both the DMG and app bundle, checks Gatekeeper, packages a Sparkle `.zip`, and signs `appcast.xml` pointing to the GitHub Release tag. Find the finished `*.dmg`, `*.zip`, and `appcast.xml` in `target/dist/`. If Apple rejects the submission, inspect it with `asc notarization log --id SUBMISSION_ID --fetch`.
 
-Attach `.exact/ffmpeg-packaging/autosticker-media-tools-source.tar` with the DMG. The archive contains the FFmpeg and libwebp sources, license notices, and the build script. Before publishing, test app launch, conversion, and export on another Mac.
+Upload all four assets to the GitHub Release for that tag (and publish it as the latest non-prerelease release so `/releases/latest/download/appcast.xml` serves it):
+
+- `autosticker-<version>-<build>-<arch>.dmg` (first-time installs)
+- `autosticker-<version>-<build>-<arch>.zip` (in-app Sparkle updates)
+- `appcast.xml` (signed Sparkle feed)
+- `.exact/ffmpeg-packaging/autosticker-media-tools-source.tar` (FFmpeg and libwebp sources, license notices, and build script)
+
+Before publishing, test app launch, conversion, export, and updates on another Mac. To transfer the Sparkle EdDSA key to another release Mac, export it from Keychain with `.exact/sparkle-tools/2.10.1/bin/generate_keys --account com.jling.autosticker -x sparkle.key` and import it on the new Mac with `-f sparkle.key` (or pass `SPARKLE_ED_KEY_FILE`). To test the updater locally in **autosticker Dev**, launch it with `AUTOSTICKER_UPDATE_FEED_URL=http://127.0.0.1:<port>/appcast.xml`.
 
 ## Use the app
 

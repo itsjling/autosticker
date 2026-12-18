@@ -6,6 +6,18 @@
         { "from": "media-tools/bin", "to": "Helpers/media" },
         { "from": "media-tools/licenses", "to": "Resources/MediaTools" }
       ],
+      "swiftPackages": [
+        {
+          "url": "https://github.com/sparkle-project/Sparkle",
+          "exactVersion": "2.10.1",
+          "products": ["Sparkle"]
+        }
+      ],
+      "infoPlist": {
+        "SUFeedURL": "https://github.com/itsjling/autosticker/releases/latest/download/appcast.xml",
+        "SUPublicEDKey": "vDiRt9VpvrkLjm00luTXSpv1XHg3Z3S41JTT9soMG/0=",
+        "SUEnableAutomaticChecks": true
+      },
       "window": {
         "width": 1040,
         "height": 735,

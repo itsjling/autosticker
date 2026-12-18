@@ -7,6 +7,12 @@ shape Job
   state: string
   duration: number
   still: bool
+  mediaWidth: number
+  mediaHeight: number
+  cropMode: string
+  cropX: number
+  cropY: number
+  cropSize: number
   preview: string
   file: string
   bytes: number
@@ -44,6 +50,8 @@ shape MediaItem
   name: string
   duration: number
   still: bool
+  width: number
+  height: number
 
 shape Preview
   path: string
@@ -90,10 +98,15 @@ shape JobUpdate
 
 fn emptyPreview(): Preview = Preview(path="", poster="", aspect=1, filmstrip="", error="")
 fn emptyEncoding(): EncodeSettings = EncodeSettings(size=0, fps=0, colors=0)
-fn newJob(id: string, name: string, source: string, isLink: bool): Job = Job(id=id, name=name, source=source, isLink=isLink, bucket="", state="queued", duration=0, still=false, preview="", file="", bytes=0, width=0, length=0, error="", attempt=1, generation=0, deadline=0, start=0, clipLength=0, trimPreview=emptyPreview())
+fn defaultCropX(width: number, height: number): number = width > 0 and height > 0 ? (1 - min(1, height / width)) / 2 : 0
+fn defaultCropY(width: number, height: number): number = width > 0 and height > 0 ? (1 - min(1, width / height)) / 2 : 0
+fn defaultCropXAspect(aspect: number): number = aspect > 0 ? (1 - min(1, 1 / aspect)) / 2 : 0
+fn defaultCropYAspect(aspect: number): number = aspect > 0 ? (1 - min(1, aspect)) / 2 : 0
+fn needsEdit(j: Job): bool = j.duration > 3 or (j.mediaWidth > 0 and j.mediaHeight > 0 and j.mediaWidth != j.mediaHeight)
+fn newJob(id: string, name: string, source: string, isLink: bool): Job = Job(id=id, name=name, source=source, isLink=isLink, bucket="", state="queued", duration=0, still=false, mediaWidth=0, mediaHeight=0, cropMode="crop", cropX=0, cropY=0, cropSize=1, preview="", file="", bytes=0, width=0, length=0, error="", attempt=1, generation=0, deadline=0, start=0, clipLength=0, trimPreview=emptyPreview())
 fn importJob(id: number, session: string, name: string, source: string, isLink: bool): Job = Job(newJob(`input-${id}`, name, source, isLink), bucket=`${session}-${id}`)
 fn pickedName(path: string): string = match path.split("/").at(-1) { case some(name) => name, case none => "File" }
-fn mediaJob(m: MediaItem, id: string): Job = Job(newJob(id, m.name, m.path, false), bucket=m.bucket, state="queued-media", duration=m.duration, still=m.still, clipLength=min(3, m.duration))
+fn mediaJob(m: MediaItem, id: string): Job = Job(newJob(id, m.name, m.path, false), bucket=m.bucket, state="queued-media", duration=m.duration, still=m.still, mediaWidth=m.width, mediaHeight=m.height, cropMode="crop", cropX=defaultCropX(m.width, m.height), cropY=defaultCropY(m.width, m.height), cropSize=1, clipLength=min(3, m.duration))
 fn jobKey(j: Job): string = `${j.id}:${j.state}:${j.attempt}:${j.generation}:${j.deadline}`
 fn jobUpdate(j: Job, updates: JobUpdate[]): option<JobUpdate> = updates.filter(update => update.key == jobKey(j)).at(0)
 fn jobProgress(j: Job, updates: JobUpdate[]): number = match jobUpdate(j, updates) { case some(update) => update.percent, case none => -1 }
@@ -101,7 +114,7 @@ fn jobEncoding(j: Job, updates: JobUpdate[]): EncodeSettings = match jobUpdate(j
 fn paletteLabel(colors: number): string = colors == 0 ? "No palette cap" : `${colors}-color cap`
 fn encodingLabel(attempt: number, encoding: EncodeSettings, separator: string): string =
   encoding.size == 0 ? `(${attempt}) Trying…` : encoding.fps == 0 ? `(${attempt}) Trying ${encoding.size} × ${encoding.size}${separator}${paletteLabel(encoding.colors)}` : `(${attempt}) Trying ${encoding.size} × ${encoding.size} · ${encoding.fps} fps${separator}${paletteLabel(encoding.colors)}`
-fn jobLabel(j: Job, updates: JobUpdate[], separator: string): string = j.state == "reading" ? (j.isLink ? "Downloading…" : "Reading…") : j.state == "trim" ? `Choose clip · ${seconds(j.duration)}` : j.state == "preparing" ? "Preparing preview…" : j.state == "filmstrip" ? "Building filmstrip…" : j.state == "checking" ? "Checking sticker…" : j.state == "encoding" ? encodingLabel(j.attempt, jobEncoding(j, updates), separator) : j.state == "paused" ? "Paused" : j.state == "ready" ? `Ready · ${kilobytes(j.bytes)}` : j.state == "failed" ? j.error : "Queued"
+fn jobLabel(j: Job, updates: JobUpdate[], separator: string): string = j.state == "reading" ? (j.isLink ? "Downloading…" : "Reading…") : j.state == "trim" ? (j.still ? "Frame sticker" : `Edit · ${seconds(j.duration)}`) : j.state == "preparing" ? "Preparing preview…" : j.state == "filmstrip" ? "Building filmstrip…" : j.state == "checking" ? "Checking sticker…" : j.state == "encoding" ? encodingLabel(j.attempt, jobEncoding(j, updates), separator) : j.state == "paused" ? "Paused" : j.state == "ready" ? `Ready · ${kilobytes(j.bytes)}` : j.state == "failed" ? j.error : "Queued"
 fn seconds(value: number): string = `${formatNumber(value, "decimal", 2)} s`
 fn kilobytes(bytes: number): string = `${round(bytes / 1000)} KB`
 fn percent(fraction: number): string = `${min(100, max(0, fraction * 100))}%`
@@ -132,6 +145,12 @@ component Autosticker
   state dragTarget = ""
   state dragOrigin = 0
   state dragOffset = 0
+  state cropDrag = ""
+  state cropAnchorX = 0
+  state cropAnchorY = 0
+  state cropOffsetX = 0
+  state cropOffsetY = 0
+  state editBackup: Job = newJob("", "", "", false)
   state paused = true
   state stickerPlaying = true
   state playbackError = ""
@@ -153,7 +172,23 @@ component Autosticker
   derive clipEnd = start + clipLength
   derive trimPreview = selected.trimPreview
   derive previewError = playbackError == "" ? trimPreview.error : playbackError
-  derive playerWidth = min(previewWidth, previewHeight * trimPreview.aspect)
+  derive previewAspect = trimPreview.aspect > 0 ? trimPreview.aspect : (selected.mediaWidth > 0 and selected.mediaHeight > 0 ? selected.mediaWidth / selected.mediaHeight : 1)
+  derive playerWidth = min(previewWidth, previewHeight * previewAspect)
+  derive playerHeight = playerWidth / previewAspect
+  derive cropShort = min(playerWidth, playerHeight)
+  derive cropBoxSize = selected.cropSize * cropShort
+  derive cropBoxLeft = selected.cropX * playerWidth
+  derive cropBoxTop = selected.cropY * playerHeight
+  derive cropBoxRight = cropBoxLeft + cropBoxSize
+  derive cropBoxBottom = cropBoxTop + cropBoxSize
+  derive fitSquareSize = min(previewWidth, previewHeight)
+  derive fitMargin = max(3, round(fitSquareSize / 32))
+  derive defaultX = defaultCropXAspect(previewAspect)
+  derive defaultY = defaultCropYAspect(previewAspect)
+  derive cropModified = selected.cropMode == "crop" and (max(selected.cropSize - 1, 1 - selected.cropSize) > 0.002 or max(selected.cropX - defaultX, defaultX - selected.cropX) > 0.002 or max(selected.cropY - defaultY, defaultY - selected.cropY) > 0.002)
+  derive cropZoom = selected.cropSize > 0 ? round(10 / selected.cropSize) / 10 : 1
+  derive hasEditorPreview = selected.still ? trimPreview.poster != "" and previewError == "" : trimPreview.path != "" and previewError == ""
+  derive editorHint = selected.still ? (selected.cropMode == "fit" ? "Entire image fits inside a transparent square." : "Drag square to move · Drag corners to resize.") : (selected.cropMode == "fit" ? "Entire clip fits in a square · Drag timeline handles for up to 3 s." : "Drag to frame · Drag timeline handles for up to 3 s.")
   resource features = buildFeatures() as shape Features else empty(instagramImport=false)
   resource appUpdates = updateState() as shape AppUpdates else empty(available=false)
   resource library = readLibrary() as shape Library else empty(jobs=[], session="", nextId=0, error="") transient
@@ -269,7 +304,7 @@ component Autosticker
   task queue when next.id != "" and running.length < 2 key=next.id
     after(1, work)
   action work
-    let stage = next.state == "queued" ? "reading" : (next.state == "queued-media" and next.duration > 3) or next.state == "queued-preview" ? "preparing" : "encoding"
+    let stage = next.state == "queued" ? "reading" : (next.state == "queued-media" and needsEdit(next)) or next.state == "queued-preview" ? "preparing" : "encoding"
     jobs = jobs.map(job => job.id == next.id ? Job(job, state=stage, deadline=performanceNow() + 300000) : job)
 
   task jobFinished when completed != "" key=completed
@@ -285,9 +320,18 @@ component Autosticker
         let imported = reply.items.map((item, i) => mediaJob(item, i == 0 ? job.id : item.id))
         jobs = jobs.slice(0, index).concat(imported).concat(jobs.slice(index + 1))
       else if job.state == "preparing"
-        jobs = jobs.map(j => j.id == job.id ? Job(j, state="filmstrip", deadline=performanceNow() + 600000) : j)
+        if job.still
+          let initCrop = job.mediaWidth == 0
+          let cx = initCrop ? defaultCropXAspect(reply.preview.aspect) : job.cropX
+          let cy = initCrop ? defaultCropYAspect(reply.preview.aspect) : job.cropY
+          jobs = jobs.map(j => j.id == job.id ? Job(j, state="trim", trimPreview=reply.preview, cropX=cx, cropY=cy, deadline=0) : j)
+        else
+          jobs = jobs.map(j => j.id == job.id ? Job(j, state="filmstrip", deadline=performanceNow() + 600000) : j)
       else if job.state == "filmstrip"
-        jobs = jobs.map(j => j.id == job.id ? Job(j, state="trim", trimPreview=reply.preview, deadline=0) : j)
+        let initCrop = job.mediaWidth == 0
+        let cx = initCrop ? defaultCropXAspect(reply.preview.aspect) : job.cropX
+        let cy = initCrop ? defaultCropYAspect(reply.preview.aspect) : job.cropY
+        jobs = jobs.map(j => j.id == job.id ? Job(j, state="trim", trimPreview=reply.preview, cropX=cx, cropY=cy, deadline=0) : j)
       else if job.state == "encoding"
         jobs = jobs.map(j => j.id == job.id ? Job(j, state="checking", deadline=performanceNow() + 300000) : j)
       else if reply.sticker.retry
@@ -295,6 +339,8 @@ component Autosticker
       else
         let sticker = reply.sticker
         jobs = jobs.map(j => j.id == job.id ? Job(j, state="ready", file=sticker.file, preview=sticker.preview, bytes=sticker.bytes, width=sticker.width, length=sticker.duration, deadline=0) : j)
+        if editBackup.id == job.id
+          editBackup = newJob("", "", "", false)
 
   task jobDeadlines when running.length > 0 key=true
     every(1000, checkDeadlines)
@@ -305,19 +351,108 @@ component Autosticker
       failJob(job, "This step timed out. Try again with a shorter clip.", "")
   action failJob(job: Job, error: string, url: string)
     if job.state == "preparing" or job.state == "filmstrip"
-      let fallback = Preview(emptyPreview(), error="Couldn’t make a preview. You can still choose the time range.")
+      let fallback = Preview(emptyPreview(), error=(job.still ? "Couldn’t make a preview. You can still convert or choose Fit." : "Couldn’t make a preview. You can still choose the time range."))
       jobs = jobs.map(j => j.id == job.id ? Job(j, state="trim", trimPreview=fallback, deadline=0) : j)
     else
       jobs = jobs.map(j => j.id == job.id ? Job(j, state="failed", source=(j.isLink ? url : j.source), error=error, deadline=0) : j)
 
+  action setCropMode(mode: string)
+    if selected.state == "trim" and (mode == "crop" or mode == "fit")
+      cropDrag = ""
+      seek = playhead
+      jobs = jobs.map(job => job.id == selectedId ? Job(job, cropMode=mode) : job)
+  action resetCrop
+    if selected.state == "trim"
+      cropDrag = ""
+      jobs = jobs.map(job => job.id == selectedId ? Job(job, cropMode="crop", cropX=defaultX, cropY=defaultY, cropSize=1) : job)
+  action cropDown(e: PointerEvent)
+    let rect = frame("crop-canvas")
+    if e.button == 0 and selected.state == "trim" and selected.cropMode == "crop" and not rect.unavailable and rect.width > 0 and rect.height > 0
+      let w = rect.width
+      let h = rect.height
+      let s = min(w, h)
+      let px = min(w, max(0, e.clientX - rect.x))
+      let py = min(h, max(0, e.clientY - rect.y))
+      let left = selected.cropX * w
+      let top = selected.cropY * h
+      let size = selected.cropSize * s
+      let right = left + size
+      let bottom = top + size
+      let hit = min(24, size * 0.28)
+      let nearL = max(px - left, left - px) <= hit
+      let nearR = max(px - right, right - px) <= hit
+      let nearT = max(py - top, top - py) <= hit
+      let nearB = max(py - bottom, bottom - py) <= hit
+      if nearL and nearT
+        cropDrag = "nw"
+        cropAnchorX = right
+        cropAnchorY = bottom
+      else if nearR and nearT
+        cropDrag = "ne"
+        cropAnchorX = left
+        cropAnchorY = bottom
+      else if nearL and nearB
+        cropDrag = "sw"
+        cropAnchorX = right
+        cropAnchorY = top
+      else if nearR and nearB
+        cropDrag = "se"
+        cropAnchorX = left
+        cropAnchorY = top
+      else if px >= left and px <= right and py >= top and py <= bottom
+        cropDrag = "move"
+        cropOffsetX = px - left
+        cropOffsetY = py - top
+      else
+        let nextLeft = min(w - size, max(0, px - size / 2))
+        let nextTop = min(h - size, max(0, py - size / 2))
+        cropDrag = "move"
+        cropOffsetX = px - nextLeft
+        cropOffsetY = py - nextTop
+        jobs = jobs.map(job => job.id == selectedId ? Job(job, cropX=(nextLeft / w), cropY=(nextTop / h)) : job)
+  action cropMove(e: PointerEvent)
+    let rect = frame("crop-canvas")
+    if cropDrag != "" and selected.state == "trim" and not rect.unavailable and rect.width > 0 and rect.height > 0
+      let w = rect.width
+      let h = rect.height
+      let s = min(w, h)
+      let px = min(w, max(0, e.clientX - rect.x))
+      let py = min(h, max(0, e.clientY - rect.y))
+      let minSide = max(24, s * 0.15)
+      if cropDrag == "move"
+        let size = selected.cropSize * s
+        let nextLeft = min(w - size, max(0, px - cropOffsetX))
+        let nextTop = min(h - size, max(0, py - cropOffsetY))
+        jobs = jobs.map(job => job.id == selectedId ? Job(job, cropX=(nextLeft / w), cropY=(nextTop / h)) : job)
+      else if cropDrag == "se"
+        let maxSide = min(w - cropAnchorX, h - cropAnchorY)
+        let side = min(maxSide, max(minSide, max(px - cropAnchorX, py - cropAnchorY)))
+        jobs = jobs.map(job => job.id == selectedId ? Job(job, cropX=(cropAnchorX / w), cropY=(cropAnchorY / h), cropSize=(side / s)) : job)
+      else if cropDrag == "nw"
+        let maxSide = min(cropAnchorX, cropAnchorY)
+        let side = min(maxSide, max(minSide, max(cropAnchorX - px, cropAnchorY - py)))
+        jobs = jobs.map(job => job.id == selectedId ? Job(job, cropX=((cropAnchorX - side) / w), cropY=((cropAnchorY - side) / h), cropSize=(side / s)) : job)
+      else if cropDrag == "ne"
+        let maxSide = min(w - cropAnchorX, cropAnchorY)
+        let side = min(maxSide, max(minSide, max(px - cropAnchorX, cropAnchorY - py)))
+        jobs = jobs.map(job => job.id == selectedId ? Job(job, cropX=(cropAnchorX / w), cropY=((cropAnchorY - side) / h), cropSize=(side / s)) : job)
+      else if cropDrag == "sw"
+        let maxSide = min(cropAnchorX, h - cropAnchorY)
+        let side = min(maxSide, max(minSide, max(cropAnchorX - px, py - cropAnchorY)))
+        jobs = jobs.map(job => job.id == selectedId ? Job(job, cropX=((cropAnchorX - side) / w), cropY=(cropAnchorY / h), cropSize=(side / s)) : job)
+  action cropRelease
+    cropDrag = ""
+
   action setStart(value: number)
-    let nextStart = max(max(0, clipEnd - 3), min(clipEnd - 0.1, value))
+    let minLen = min(0.1, selected.duration)
+    let nextStart = max(max(0, clipEnd - 3), min(clipEnd - minLen, value))
     jobs = jobs.map(job => job.id == selectedId ? Job(job, start=nextStart, clipLength=min(3, clipEnd - nextStart)) : job)
     seek = nextStart
     playhead = nextStart
     paused = true
   action setEnd(value: number)
-    let nextEnd = max(start + 0.1, min(min(selected.duration, start + 3), value))
+    let minLen = min(0.1, selected.duration)
+    let nextEnd = max(start + minLen, min(min(selected.duration, start + 3), value))
     jobs = jobs.map(job => job.id == selectedId ? Job(job, clipLength=min(3, nextEnd - start)) : job)
     seek = nextEnd
     playhead = nextEnd
@@ -393,22 +528,50 @@ component Autosticker
     previewWidth = width
     previewHeight = height
 
+  action editSticker
+    if selected.state == "ready" and not saving
+      editBackup = selected
+      let hasPreview = selected.still ? selected.trimPreview.poster != "" : selected.trimPreview.path != ""
+      let nextState = hasPreview ? "trim" : "queued-preview"
+      jobs = jobs.map(j => j.id == selectedId ? Job(j, state=nextState, deadline=0, attempt=1, generation=j.generation + 1) : j)
+      seek = selected.start
+      playhead = selected.start
+      playbackError = ""
+      paused = true
+      cropDrag = ""
   action useClip
     if selected.state == "trim"
       paused = true
-      jobs = jobs.map(j => j.id == selectedId ? Job(j, state="queued-clip") : j)
+      cropDrag = ""
+      jobs = jobs.map(j => j.id == selectedId ? Job(j, state="queued-clip", attempt=1, generation=j.generation + 1) : j)
   action cancelClip
     if selected.state == "trim"
-      removeJobs([selectedId])
+      cropDrag = ""
+      if selected.file != ""
+        if editBackup.id == selected.id
+          jobs = jobs.map(j => j.id == selectedId ? editBackup : j)
+          editBackup = newJob("", "", "", false)
+        else
+          jobs = jobs.map(j => j.id == selectedId ? Job(j, state="ready", deadline=0) : j)
+      else
+        removeJobs([selectedId])
   action cancelProcessing
     if selected.deadline != 0 or selected.state == "queued-clip" or selected.state == "queued-media" or selected.state == "queued-preview" or selected.state == "queued"
-      let hasClip = selected.bucket != "" and selected.duration > 0 and not selected.still
-      let hasPreview = selected.trimPreview.path != "" or selected.trimPreview.error != ""
+      cropDrag = ""
       let wasPreparing = selected.state == "preparing" or selected.state == "filmstrip" or selected.state == "queued-preview"
-      let state = not hasClip ? "paused" : hasPreview or wasPreparing ? "trim" : "queued-preview"
-      let fallback = Preview(emptyPreview(), error="Preview cancelled. You can still choose the time range.")
-      let preview = wasPreparing and not hasPreview ? fallback : selected.trimPreview
-      jobs = jobs.map(j => j.id == selectedId ? Job(j, state=state, trimPreview=preview, deadline=0, attempt=1, generation=j.generation + 1) : j)
+      if wasPreparing and selected.file != ""
+        if editBackup.id == selected.id
+          jobs = jobs.map(j => j.id == selectedId ? editBackup : j)
+          editBackup = newJob("", "", "", false)
+        else
+          jobs = jobs.map(j => j.id == selectedId ? Job(j, state="ready", deadline=0) : j)
+      else
+        let hasClip = selected.bucket != "" and (selected.duration > 0 or selected.still)
+        let hasPreview = selected.trimPreview.path != "" or selected.trimPreview.poster != "" or selected.trimPreview.error != ""
+        let state = not hasClip ? "paused" : hasPreview or wasPreparing ? "trim" : (needsEdit(selected) ? "queued-preview" : "paused")
+        let fallback = Preview(emptyPreview(), error="Preview cancelled. You can still convert or choose Fit.")
+        let preview = wasPreparing and not hasPreview ? fallback : selected.trimPreview
+        jobs = jobs.map(j => j.id == selectedId ? Job(j, state=state, trimPreview=preview, deadline=0, attempt=1, generation=j.generation + 1) : j)
       seek = selected.start
       playhead = selected.start
       playbackError = ""
@@ -443,6 +606,7 @@ component Autosticker
     creating = true
     paused = true
     dragTarget = ""
+    cropDrag = ""
   action cancelNewSticker
     creating = false
     url = ""
@@ -461,6 +625,7 @@ component Autosticker
     playhead = time
     paused = true
     dragTarget = ""
+    cropDrag = ""
     playbackError = ""
     stickerPlaying = true
 
@@ -557,46 +722,80 @@ component Autosticker
             else
               if selected.state == "trim"
                 row height=47 flex-shrink=0 align-items="center" padding="0px 23px" gap=10
-                  text "Choose a clip" testId="trim-title" role="heading" aria-level=1 font-size=19 font-weight=690
+                  text (selected.still ? "Frame sticker" : "Edit sticker") testId="trim-title" role="heading" aria-level=1 font-size=19 font-weight=690
                   box flex=1
-                  text selected.name flex-shrink=1 min-width=0 line-clamp=1 font-size=12 color="-exact-secondary-label" text-align="right"
+                  row testId="crop-mode-toggle" padding=2 gap=2 border-radius=7 background-color="sticker.segment-bg" border="1px solid -exact-separator"
+                    button class=Segment press=setCropMode("crop") testId="crop-mode-crop" aria-pressed=(selected.cropMode == "crop")
+                      text "Crop"
+                    button class=Segment press=setCropMode("fit") testId="crop-mode-fit" aria-pressed=(selected.cropMode == "fit")
+                      text "Fit"
+                  button class=Quiet press=resetCrop disabled=(not cropModified) testId="crop-reset"
+                    text "Reset"
+                  text selected.name flex-shrink=1 min-width=0 max-width=160 line-clamp=1 font-size=12 color="-exact-secondary-label" text-align="right"
                 column flex=1 min-height=0 gap=10 padding="0px 23px 15px"
-                  if trimPreview.path != "" and previewError == ""
+                  if hasEditorPreview
                     column flex=1 min-height=80 align-items="center" justify-content="center" resize=previewResized
-                      box width=playerWidth height=(playerWidth / trimPreview.aspect) position="relative" border-radius=12 overflow="hidden"
-                        video trimPreview.path id="trim-video" testId="trim-video" poster=trimPreview.poster aria-label="Clip preview" autoplay=false muted=true paused=paused currentTime=seek timeupdate=moved ended=ended error=previewFailed preload="auto" width="100%" height="100%" object-fit="contain"
-                        button class=PreviewPlayback press=playSelection aria-label=(paused ? "Play selected clip" : "Pause clip") position="absolute" left=9 bottom=9
-                          image (paused ? "symbol:play-fill" : "symbol:pause-fill") alt="" aria-hidden=true width=11 height=11
+                      if selected.cropMode == "crop"
+                        box id="crop-canvas" testId="crop-canvas" width=playerWidth height=playerHeight position="relative" border-radius=10 overflow="hidden" touch-action="none" cursor=(cropDrag == "move" ? "grabbing" : "grab") pointerdown=cropDown pointermove=cropMove pointerup=cropRelease pointercancel=cropRelease
+                          if selected.still
+                            image trimPreview.poster testId="crop-image" alt=selected.name pointer-events="none" width="100%" height="100%" object-fit="fill"
+                          else
+                            video trimPreview.path id="trim-video" testId="trim-video" poster=trimPreview.poster aria-label="Clip preview" autoplay=false muted=true paused=paused currentTime=seek timeupdate=moved ended=ended error=previewFailed preload="auto" pointer-events="none" width="100%" height="100%" object-fit="contain"
+                          box position="absolute" left=0 top=0 width=playerWidth height=cropBoxTop background-color="sticker.crop-mask" pointer-events="none"
+                          box position="absolute" left=0 top=cropBoxBottom width=playerWidth height=(playerHeight - cropBoxBottom) background-color="sticker.crop-mask" pointer-events="none"
+                          box position="absolute" left=0 top=cropBoxTop width=cropBoxLeft height=cropBoxSize background-color="sticker.crop-mask" pointer-events="none"
+                          box position="absolute" left=cropBoxRight top=cropBoxTop width=(playerWidth - cropBoxRight) height=cropBoxSize background-color="sticker.crop-mask" pointer-events="none"
+                          box testId="crop-box" position="absolute" left=cropBoxLeft top=cropBoxTop width=cropBoxSize height=cropBoxSize box-sizing="border-box" border=(cropDrag != "" ? "2px solid sticker.accent" : "2px solid sticker.crop-border") pointer-events="none"
+                            if cropDrag != ""
+                              box position="absolute" left="33.33%" top=0 bottom=0 width=1 background-color="sticker.crop-grid" pointer-events="none"
+                              box position="absolute" left="66.66%" top=0 bottom=0 width=1 background-color="sticker.crop-grid" pointer-events="none"
+                              box position="absolute" top="33.33%" left=0 right=0 height=1 background-color="sticker.crop-grid" pointer-events="none"
+                              box position="absolute" top="66.66%" left=0 right=0 height=1 background-color="sticker.crop-grid" pointer-events="none"
+                            box position="absolute" left=-2 top=-2 width=16 height=16 border-top="3px solid sticker.crop-border" border-left="3px solid sticker.crop-border" border-radius=2 pointer-events="none"
+                            box position="absolute" right=-2 top=-2 width=16 height=16 border-top="3px solid sticker.crop-border" border-right="3px solid sticker.crop-border" border-radius=2 pointer-events="none"
+                            box position="absolute" left=-2 bottom=-2 width=16 height=16 border-bottom="3px solid sticker.crop-border" border-left="3px solid sticker.crop-border" border-radius=2 pointer-events="none"
+                            box position="absolute" right=-2 bottom=-2 width=16 height=16 border-bottom="3px solid sticker.crop-border" border-right="3px solid sticker.crop-border" border-radius=2 pointer-events="none"
+                            if cropDrag != "" or cropModified
+                              box position="absolute" right=6 top=6 padding="2px 6px" border-radius=6 background-color="sticker.crop-mask" pointer-events="none"
+                                text `${formatNumber(cropZoom, "decimal", 1)}×` font-size=10 font-weight=650 color="sticker.on-accent" font-variant-numeric="tabular-nums"
+                      else
+                        box testId="fit-canvas" width=fitSquareSize height=fitSquareSize box-sizing="border-box" border-radius=10 border="1px solid -exact-separator" padding=fitMargin overflow="hidden" background-color="sticker.checker"
+                          box width="100%" height="100%" box-sizing="border-box" border="1px dashed sticker.drop-border" border-radius=4 position="relative" overflow="hidden"
+                            if selected.still
+                              image trimPreview.poster testId="fit-image" alt=selected.name pointer-events="none" width="100%" height="100%" object-fit="contain"
+                            else
+                              video trimPreview.path id="trim-video" testId="trim-video" poster=trimPreview.poster aria-label="Clip preview" autoplay=false muted=true paused=paused currentTime=seek timeupdate=moved ended=ended error=previewFailed preload="auto" width="100%" height="100%" object-fit="contain"
                   else
                     column flex=1 min-height=80 align-items="center" justify-content="center" border-radius=12 background-color="sticker.sidebar" padding=16
                       text previewError testId="preview-error" font-size=13 color="-exact-secondary-label" text-align="center"
-                  row align-items="center" gap=6
-                    text seconds(playhead) font-size=12 font-variant-numeric="tabular-nums"
-                    text `/ ${seconds(selected.duration)}` font-size=12 font-variant-numeric="tabular-nums" color="-exact-secondary-label"
-                    box flex=1
-                    button class=Outlined press=playSelection testId="play-clip" disabled=(trimPreview.path == "" or previewError != "") min-height=29
-                      image (paused ? "symbol:repeat" : "symbol:pause-fill") alt="" aria-hidden=true width=13 height=13
-                      text (paused ? "Play Selection" : "Pause")
-                  box id="clip-timeline" testId="clip-timeline" position="relative" width="100%" height=56 flex-shrink=0 border-radius=7 overflow="hidden" background-color="sticker.timeline" touch-action="none" cursor="pointer" pointerdown=timelineDown pointermove=timelineMove pointerup=timelineRelease pointercancel=timelineRelease
-                    if trimPreview.filmstrip != ""
-                      image trimPreview.filmstrip alt="" aria-hidden=true pointer-events="none" position="absolute" inset=0 width="100%" height="100%" object-fit="fill"
-                    box position="absolute" left=0 top=0 bottom=0 width=percent(start / selected.duration) pointer-events="none" background-color="sticker.timeline-mask"
-                    box position="absolute" left=percent(clipEnd / selected.duration) right=0 top=0 bottom=0 pointer-events="none" background-color="sticker.timeline-mask"
-                    box position="absolute" left=percent(start / selected.duration) top=0 bottom=0 width=percent(clipLength / selected.duration) border-radius=4 border="3px solid sticker.accent" pointer-events="none"
-                      box position="absolute" left=0 width=7 top=0 bottom=0 background-color="sticker.accent"
-                        box position="absolute" left=2 top="30%" bottom="30%" width=3 background-color="sticker.on-accent" border-radius=2
-                      box position="absolute" right=0 width=7 top=0 bottom=0 background-color="sticker.accent"
-                        box position="absolute" right=2 top="30%" bottom="30%" width=3 background-color="sticker.on-accent" border-radius=2
-                    box position="absolute" left=percent(playhead / selected.duration) margin-left=-1 width=2 top=0 bottom=0 border-radius=1 background-color="sticker.on-accent" pointer-events="none"
-                  row gap=7 align-items="center"
-                    text "Start" font-size=12 color="-exact-secondary-label"
-                    input type="number" testId="trim-start" aria-label="Clip start in seconds" value=`${round(start * 100) / 100}` min=0 max=(selected.duration - 0.1) step=0.01 change=editTiming("start") width="4.85rem" -exact-control-size="small"
-                    text "End" font-size=12 color="-exact-secondary-label" margin-left=3
-                    input type="number" testId="trim-end" aria-label="Clip end in seconds" value=`${round(clipEnd * 100) / 100}` min=(start + 0.1) max=min(selected.duration, start + 3) step=0.01 change=editTiming("end") width="4.85rem" -exact-control-size="small"
-                    box flex=1
-                    text `${seconds(clipLength)} selected` testId="trim-range" font-size=12 font-weight=650 font-variant-numeric="tabular-nums" color="sticker.accent-text"
+                  if not selected.still
+                    row align-items="center" gap=6
+                      text seconds(playhead) font-size=12 font-variant-numeric="tabular-nums"
+                      text `/ ${seconds(selected.duration)}` font-size=12 font-variant-numeric="tabular-nums" color="-exact-secondary-label"
+                      box flex=1
+                      button class=Outlined press=playSelection testId="play-clip" disabled=(trimPreview.path == "" or previewError != "") min-height=29
+                        image (paused ? "symbol:repeat" : "symbol:pause-fill") alt="" aria-hidden=true width=13 height=13
+                        text (paused ? "Play Selection" : "Pause")
+                    box id="clip-timeline" testId="clip-timeline" position="relative" width="100%" height=56 flex-shrink=0 border-radius=7 overflow="hidden" background-color="sticker.timeline" touch-action="none" cursor="pointer" pointerdown=timelineDown pointermove=timelineMove pointerup=timelineRelease pointercancel=timelineRelease
+                      if trimPreview.filmstrip != ""
+                        image trimPreview.filmstrip alt="" aria-hidden=true pointer-events="none" position="absolute" inset=0 width="100%" height="100%" object-fit="fill"
+                      box position="absolute" left=0 top=0 bottom=0 width=percent(start / selected.duration) pointer-events="none" background-color="sticker.timeline-mask"
+                      box position="absolute" left=percent(clipEnd / selected.duration) right=0 top=0 bottom=0 pointer-events="none" background-color="sticker.timeline-mask"
+                      box position="absolute" left=percent(start / selected.duration) top=0 bottom=0 width=percent(clipLength / selected.duration) border-radius=4 border="3px solid sticker.accent" pointer-events="none"
+                        box position="absolute" left=0 width=7 top=0 bottom=0 background-color="sticker.accent"
+                          box position="absolute" left=2 top="30%" bottom="30%" width=3 background-color="sticker.on-accent" border-radius=2
+                        box position="absolute" right=0 width=7 top=0 bottom=0 background-color="sticker.accent"
+                          box position="absolute" right=2 top="30%" bottom="30%" width=3 background-color="sticker.on-accent" border-radius=2
+                      box position="absolute" left=percent(playhead / selected.duration) margin-left=-1 width=2 top=0 bottom=0 border-radius=1 background-color="sticker.on-accent" pointer-events="none"
+                    row gap=7 align-items="center"
+                      text "Start" font-size=12 color="-exact-secondary-label"
+                      input type="number" testId="trim-start" aria-label="Clip start in seconds" value=`${round(start * 100) / 100}` min=0 max=(selected.duration - min(0.1, selected.duration)) step=0.01 change=editTiming("start") width="4.85rem" -exact-control-size="small"
+                      text "End" font-size=12 color="-exact-secondary-label" margin-left=3
+                      input type="number" testId="trim-end" aria-label="Clip end in seconds" value=`${round(clipEnd * 100) / 100}` min=(start + min(0.1, selected.duration)) max=min(selected.duration, start + 3) step=0.01 change=editTiming("end") width="4.85rem" -exact-control-size="small"
+                      box flex=1
+                      text `${seconds(clipLength)} selected` testId="trim-range" font-size=12 font-weight=650 font-variant-numeric="tabular-nums" color="sticker.accent-text"
                 row min-height=58 flex-shrink=0 align-items="center" gap=10 padding="8px 19px" border-top="1px solid -exact-separator"
-                  text "Drag the ends to select up to 3 seconds." flex=1 min-width=0 font-size=12 color="-exact-secondary-label"
+                  text editorHint flex=1 min-width=0 font-size=12 color="-exact-secondary-label"
                   button class=Quiet press=cancelClip testId="cancel-clip"
                     text "Cancel"
                   button class=Primary press=useClip testId="convert-clip"
@@ -622,6 +821,9 @@ component Autosticker
                     if not selected.still and selected.preview == ""
                       text "Playback is unavailable. You can still save the sticker." font-size=11 color="-exact-secondary-label" text-align="center"
                     row gap=8 align-items="center"
+                      button class=Outlined press=editSticker disabled=saving testId="edit-sticker"
+                        image "symbol:adjust" alt="" aria-hidden=true width=13 height=13
+                        text "Edit"
                       button class=Outlined press=saveOne disabled=saving testId="save-one"
                         text "Save"
                       button class=Outlined press=askDelete([selectedId]) disabled=saving testId="delete-one"
@@ -797,6 +999,27 @@ style PreviewPlayback
   border-radius = 14
   background-color = "sticker.timeline-mask"
   color = "sticker.on-accent"
+  :focus-visible
+    outline = "2px solid sticker.accent"
+    outline-offset = 2
+
+style Segment
+  appearance = "none"
+  display = "flex"
+  align-items = "center"
+  justify-content = "center"
+  min-height = 24
+  padding = "3px 11px"
+  border-radius = 5
+  font-size = 12
+  font-weight = 600
+  color = "-exact-secondary-label"
+  background-color = "transparent"
+  :hover
+    color = "-exact-label"
+  :checked
+    background-color = "sticker.segment-active"
+    color = "-exact-label"
   :focus-visible
     outline = "2px solid sticker.accent"
     outline-offset = 2

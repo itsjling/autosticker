@@ -12,7 +12,9 @@ export type ProcessProgress =
   | { stage: "Preparing preview"; seconds: number }
   | { stage: "Converting"; attempt: number; frames: number };
 export type Clip = { start: number; duration: number };
-export type Media = { path: string; name: string; duration: number; still: boolean };
+export type CropMode = "crop" | "fit";
+export type Crop = { mode: CropMode; x: number; y: number; size: number };
+export type Media = { path: string; name: string; duration: number; still: boolean; width: number; height: number };
 export type Sticker = { file: string; width: number; duration: number; bytes: number };
 export type Process = "ffmpeg" | "ffprobe" | "gallery-dl" | "yt-dlp";
 export class MissingInstagramDownloader extends Error {}
@@ -74,6 +76,27 @@ function positive(value: unknown): number {
   return Number.isFinite(number) && number > 0 ? number : 0;
 }
 
+function displayDimensions(stream: Record<string, unknown>): { width: number; height: number } {
+  const width = positive(stream.width);
+  const height = positive(stream.height);
+  let rotation = 0;
+  const tags = record(stream.tags);
+  if (typeof tags.rotate === "number" || typeof tags.rotate === "string") {
+    const parsed = Number(tags.rotate);
+    if (Number.isFinite(parsed)) rotation = parsed;
+  }
+  if (Array.isArray(stream.side_data_list)) {
+    for (const entry of stream.side_data_list) {
+      const data = record(entry);
+      if (typeof data.rotation === "number" && Number.isFinite(data.rotation)) {
+        rotation = data.rotation;
+        break;
+      }
+    }
+  }
+  return Math.abs(Math.round(rotation)) % 180 === 90 ? { width: height, height: width } : { width, height };
+}
+
 function probeMedia(probe: string, path: string, name: string): { media: Media; formatName: string; hasDuration: boolean } {
   const parsed: unknown = JSON.parse(probe);
   const { streams, format } = record(parsed);
@@ -83,13 +106,14 @@ function probeMedia(probe: string, path: string, name: string): { media: Media; 
   if (!stream || !positive(stream.width) || !positive(stream.height)) {
     throw new Error("This file does not contain a readable image or video.");
   }
+  const { width, height } = displayDimensions(stream);
   const container = record(format);
   const formatName = typeof container.format_name === "string" ? container.format_name : "";
   const still = positive(stream.nb_frames) === 1 || formatName.endsWith("_pipe")
     || formatName === "image2" || formatName === "image2pipe";
   const duration = positive(stream.duration) || positive(container.duration);
   return {
-    media: { path, name, still, duration: still ? 0 : duration || MAX_SECONDS },
+    media: { path, name, still, duration: still ? 0 : duration || MAX_SECONDS, width, height },
     formatName,
     hasDuration: duration > 0,
   };
@@ -304,6 +328,56 @@ function decoder(path: string, start: number): string[] {
   ];
 }
 
+export const MIN_CROP_SIZE = 0.15;
+
+export function defaultCrop(width: number, height: number, mode: CropMode = "crop"): Crop {
+  const aspect = width > 0 && height > 0 ? width / height : 1;
+  const fracW = Math.min(1, 1 / aspect);
+  const fracH = Math.min(1, aspect);
+  return { mode, x: (1 - fracW) / 2, y: (1 - fracH) / 2, size: 1 };
+}
+
+export function cropFor(media: Pick<Media, "width" | "height">, selection?: Partial<Crop>): Crop {
+  const mode: CropMode = selection?.mode === "fit" ? "fit" : "crop";
+  const aspect = media.width > 0 && media.height > 0 ? media.width / media.height : 1;
+  if (mode === "fit") return defaultCrop(media.width, media.height, "fit");
+  const size = typeof selection?.size === "number" && Number.isFinite(selection.size)
+    ? Math.min(1, Math.max(MIN_CROP_SIZE, selection.size))
+    : 1;
+  const fracW = size * Math.min(1, 1 / aspect);
+  const fracH = size * Math.min(1, aspect);
+  const fallbackX = (1 - fracW) / 2;
+  const fallbackY = (1 - fracH) / 2;
+  const x = typeof selection?.x === "number" && Number.isFinite(selection.x)
+    ? Math.min(Math.max(0, 1 - fracW), Math.max(0, selection.x))
+    : fallbackX;
+  const y = typeof selection?.y === "number" && Number.isFinite(selection.y)
+    ? Math.min(Math.max(0, 1 - fracH), Math.max(0, selection.y))
+    : fallbackY;
+  return { mode, x, y, size };
+}
+
+function cropFilter(media: Pick<Media, "width" | "height">, crop?: Crop): string[] {
+  const resolved = cropFor(media, crop);
+  if (resolved.mode === "fit") return [];
+  const isFullSquare = media.width > 0 && media.width === media.height
+    && resolved.size >= 1 - 1e-6 && resolved.x <= 1e-6 && resolved.y <= 1e-6;
+  if (isFullSquare) return [];
+  const size = Number(resolved.size.toFixed(6));
+  const x = Number(resolved.x.toFixed(6));
+  const y = Number(resolved.y.toFixed(6));
+  const side = `max(2,min(iw,min(ih,round(${size}*min(iw,ih)))))`;
+  return [`crop=w='${side}':h='${side}':x='max(0,min(iw-ow,round(${x}*iw)))':y='max(0,min(ih-oh,round(${y}*ih)))'`];
+}
+
+export function stillPreviewArgs(path: string, file: string): string[] {
+  return [
+    ...decoder(path, 0), "-vf",
+    "scale='if(gt(max(iw,ih),1024),1024,iw)':'if(gt(max(iw,ih),1024),1024,ih)':force_original_aspect_ratio=decrease,setsar=1,format=rgba,sidedata=mode=delete",
+    "-frames:v", "1", "-c:v", "png", "-update", "1", file,
+  ];
+}
+
 export function trimPreviewArgs(path: string, file: string): string[] {
   return [
     ...decoder(path, 0), "-vf",
@@ -353,7 +427,7 @@ export function validateSticker(data: Uint8Array, options?: { animated?: boolean
   return { width: png.width, bytes, duration: png.duration };
 }
 
-export function stickerPass(media: Media, file: string, clip: Clip, attempt: number) {
+export function stickerPass(media: Media, file: string, clip: Clip, attempt: number, crop?: Crop) {
   const setting = settings[attempt - 1];
   if (!setting) throw new Error("Unknown conversion pass.");
   const { size, fps, colors } = setting;
@@ -366,6 +440,7 @@ export function stickerPass(media: Media, file: string, clip: Clip, attempt: num
     : [`trim=duration=${clip.duration}`, "setpts=PTS-STARTPTS", "tpad=stop_mode=clone:stop_duration=1", `fps=${frameRate}`];
   let filter = [
     ...timing,
+    ...cropFilter(media, crop),
     `scale=${edge}:${edge}:force_original_aspect_ratio=decrease`, "setsar=1", "format=rgba", "sidedata=mode=delete",
     `pad=${size}:${size}:(ow-iw)/2:(oh-ih)/2:color=0x00000000`,
   ].join(",");
@@ -391,12 +466,12 @@ export async function checkSticker(
 }
 
 export async function convertSticker(
-  workspace: Workspace, media: Media, file: string, selection?: Clip,
+  workspace: Workspace, media: Media, file: string, selection?: Clip, crop?: Crop,
 ): Promise<Sticker> {
   const clip = clipFor(media, selection);
   await workspace.report("Converting");
   for (let attempt = 1; attempt <= ENCODE_PASSES; attempt++) {
-    const { args, progress } = stickerPass(media, file, clip, attempt);
+    const { args, progress } = stickerPass(media, file, clip, attempt, crop);
     await workspace.run("ffmpeg", args, progress);
     const sticker = await checkSticker(workspace, file, { animated: !media.still });
     if (sticker) return sticker;

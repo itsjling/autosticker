@@ -1,9 +1,10 @@
 import { execFile, execPath, processStatus, spawn } from "@exact/child-process";
 import type { Answer, Result, Sources, Storage } from "./app.contract.d.ts";
 import {
-  availableFilename, checkSticker, clipFor, ENCODE_PASSES, instagramURL, MissingInstagramDownloader, prepareMedia,
-  progressPercent, STICKER_SIZE_ERROR, stickerFilename, stickerPass, trimPreviewArgs, validateSticker,
-  type Media, type Process, type ProcessProgress, type Source, type Workspace,
+  availableFilename, checkSticker, clipFor, cropFor, defaultCrop, ENCODE_PASSES, instagramURL,
+  MissingInstagramDownloader, prepareMedia, progressPercent, STICKER_SIZE_ERROR, stickerFilename,
+  stickerPass, stillPreviewArgs, trimPreviewArgs, validateSticker,
+  type Crop, type Media, type Process, type ProcessProgress, type Source, type Workspace,
 } from "./src/sticker.ts";
 
 const ROOT = "app:/data/stickers";
@@ -85,12 +86,36 @@ async function ensureFolder(storage: Storage, path: string): Promise<void> {
   }
 }
 
-async function restoreJob(storage: Storage, job: Job): Promise<Job> {
+function normalizeJob(raw: Job): Job {
+  const mediaWidth = typeof raw.mediaWidth === "number" && raw.mediaWidth > 0 ? raw.mediaWidth : 0;
+  const mediaHeight = typeof raw.mediaHeight === "number" && raw.mediaHeight > 0 ? raw.mediaHeight : 0;
+  const fallback = defaultCrop(mediaWidth, mediaHeight, raw.cropMode === "fit" ? "fit" : "crop");
+  const crop = cropFor({ width: mediaWidth, height: mediaHeight }, {
+    mode: raw.cropMode === "fit" ? "fit" : "crop",
+    x: typeof raw.cropX === "number" ? raw.cropX : fallback.x,
+    y: typeof raw.cropY === "number" ? raw.cropY : fallback.y,
+    size: typeof raw.cropSize === "number" ? raw.cropSize : fallback.size,
+  });
+  return {
+    ...raw,
+    mediaWidth,
+    mediaHeight,
+    cropMode: crop.mode,
+    cropX: crop.x,
+    cropY: crop.y,
+    cropSize: crop.size,
+  };
+}
+
+async function restoreJob(storage: Storage, raw: Job): Promise<Job> {
+  const job = normalizeJob(raw);
   if (job.state === "ready" || job.state === "trim" || job.state === "failed") return job;
   if (job.isLink && !instagramImportEnabled) {
     return { ...job, state: "failed", deadline: 0, error: instagramImportUnavailable };
   }
-  if (job.trimPreview.path || job.trimPreview.error) return { ...job, state: "trim", deadline: 0 };
+  if (job.trimPreview.path || job.trimPreview.poster || job.trimPreview.error) {
+    return { ...job, state: "trim", deadline: 0 };
+  }
   if (job.isLink || job.still || job.duration > 0) return { ...job, state: "paused", deadline: 0 };
   const local = sourceFile(job.name);
   try {
@@ -202,8 +227,30 @@ async function prepareJob(job: Job, storage: Storage, update: JobUpdate): Promis
   }
 }
 
-async function runMedia(job: Job, update: JobUpdate): Promise<JobUpdate> {
-  const { bucket, source: path, name, duration, still, start, clipLength, attempt } = job;
+async function prepareStillPreview(job: Job, storage: Storage, update: JobUpdate): Promise<JobUpdate> {
+  const { bucket, source: path, mediaWidth, mediaHeight } = job;
+  const id = outputName(job);
+  const ws = workspace(storage, bucket);
+  const folder = jobFolder(bucket);
+  const poster = `${id}-preview.png`;
+  await ws.run("ffmpeg", stillPreviewArgs(path, poster));
+  const png = await ws.read(poster);
+  const header = new DataView(png.buffer, png.byteOffset, png.byteLength);
+  const w = header.getUint32(16);
+  const h = header.getUint32(20);
+  const aspect = w > 0 && h > 0 ? w / h : (mediaWidth > 0 && mediaHeight > 0 ? mediaWidth / mediaHeight : 1);
+  return {
+    ...update,
+    percent: 100,
+    preview: { path: "", poster: `${folder}/${poster}`, aspect, filmstrip: "", error: "" },
+  };
+}
+
+async function runMedia(job: Job, storage: Storage, update: JobUpdate): Promise<JobUpdate> {
+  const { bucket, source: path, name, duration, still, start, clipLength, attempt, mediaWidth, mediaHeight } = job;
+  if (job.state === "preparing" && still) {
+    return prepareStillPreview(job, storage, update);
+  }
   const target = await findTool("ffmpeg");
   const dir = jobFolder(bucket);
   if (job.state === "preparing") {
@@ -211,9 +258,15 @@ async function runMedia(job: Job, update: JobUpdate): Promise<JobUpdate> {
       stage: "Preparing preview", seconds: duration,
     }, update);
   }
-  const media: Media = { path, name, duration, still };
+  const media: Media = { path, name, duration, still, width: mediaWidth, height: mediaHeight };
   const clip = clipFor(media, { start, duration: clipLength });
-  const pass = stickerPass(media, stickerFilename(outputName(job)), clip, attempt);
+  const crop: Crop = cropFor(media, {
+    mode: job.cropMode === "fit" ? "fit" : "crop",
+    x: job.cropX,
+    y: job.cropY,
+    size: job.cropSize,
+  });
+  const pass = stickerPass(media, stickerFilename(outputName(job)), clip, attempt, crop);
   return streamFFmpeg(target, dir, pass.args, pass.progress, { ...update, encoding: pass.encoding });
 }
 
@@ -329,7 +382,7 @@ const sources: Sources = {
           return await prepareJob(job, storage, update);
         case "preparing":
         case "encoding":
-          return await runMedia(job, update);
+          return await runMedia(job, storage, update);
         case "filmstrip":
           return { ...update, preview: await finishPreview(job, storage) };
         case "checking": {

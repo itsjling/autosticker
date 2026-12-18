@@ -14,3 +14,9 @@ theme
   sticker.ready = light-dark(#197047, #7bddac)
   sticker.timeline = light-dark(#343241, #15141c)
   sticker.timeline-mask = #17152099 scheme=fixed
+  sticker.crop-mask = #171520a3 scheme=fixed
+  sticker.crop-border = #ffffff scheme=fixed
+  sticker.crop-grid = #ffffff66 scheme=fixed
+  sticker.segment-bg = light-dark(#efeff4, #2c2c34)
+  sticker.segment-active = light-dark(#ffffff, #41414d)
+  sticker.checker = light-dark(#f4f4f8, #222228)

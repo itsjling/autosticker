@@ -3,8 +3,9 @@ import { copyFile, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
-  availableFilename, convertSticker, instagramURL, makeTrimPreview, prepareMedia,
-  progressPercent, stickerFilename, validateSticker, type Stage, type Workspace,
+  availableFilename, convertSticker, cropFor, defaultCrop, inspectMedia, instagramURL, makeTrimPreview,
+  MIN_CROP_SIZE, prepareMedia, progressPercent, stickerFilename, stillPreviewArgs, validateSticker,
+  type Stage, type Workspace,
 } from "../src/sticker.ts";
 
 let dir: string;
@@ -230,7 +231,7 @@ describe("sticker conversion", () => {
       },
     };
     expect(await prepareMedia(instagram, { kind: "instagram", url })).toEqual([
-      { path: name, name, duration: 5, still: false },
+      { path: name, name, duration: 5, still: false, width: 320, height: 180 },
     ]);
   });
 
@@ -243,6 +244,84 @@ describe("sticker conversion", () => {
     };
     await expect(prepareMedia(instagram, { kind: "instagram", url: "https://instagram.com/reel/test/" }))
       .rejects.toThrow("Instagram is limiting downloads right now.");
+  });
+
+  test("crops non-square media by default, supports pan/zoom crops, and preserves fit padding", async () => {
+    // Build a 320x160 3-band image: [0..80) red, [80..240) green, [240..320) blue
+    await run("ffmpeg", [
+      "-v", "error", "-y",
+      "-f", "lavfi", "-i", "color=red:s=80x160:d=1",
+      "-f", "lavfi", "-i", "color=green:s=160x160:d=1",
+      "-f", "lavfi", "-i", "color=blue:s=80x160:d=1",
+      "-filter_complex", "[0:v][1:v][2:v]hstack=inputs=3",
+      "-frames:v", "1", "bands.png",
+    ]);
+    const bands = await media("bands.png");
+    expect(bands.width).toBe(320);
+    expect(bands.height).toBe(160);
+
+    async function sampleRGBA(file: string, x: number, y: number): Promise<[number, number, number, number]> {
+      const proc = Bun.spawn([
+        "ffmpeg", "-v", "error", "-i", file,
+        "-vf", `crop=1:1:${x}:${y}`, "-frames:v", "1",
+        "-pix_fmt", "rgba", "-f", "rawvideo", "pipe:1",
+      ], { cwd: dir, stdout: "pipe", stderr: "inherit" });
+      const buf = new Uint8Array(await new Response(proc.stdout).arrayBuffer());
+      expect(await proc.exited).toBe(0);
+      return [buf[0]!, buf[1]!, buf[2]!, buf[3]!];
+    }
+
+    // Default: centered 1:1 square -> pure green filling the 480x480 inner square (16px outer margin)
+    await convertSticker(workspace, bands, "bands-center.png");
+    const centerTop = await sampleRGBA("bands-center.png", 256, 32);
+    expect(centerTop[1]).toBeGreaterThan(100);
+    expect(centerTop[0]).toBeLessThan(20);
+    expect(centerTop[3]).toBe(255);
+    const outerMargin = await sampleRGBA("bands-center.png", 4, 4);
+    expect(outerMargin[3]).toBe(0);
+
+    // Zoomed-in right band: x=0.75 (240px), y=0, size=0.5 (80x80) -> pure blue
+    await convertSticker(workspace, bands, "bands-blue.png", undefined, { mode: "crop", x: 0.75, y: 0, size: 0.5 });
+    const blueCenter = await sampleRGBA("bands-blue.png", 256, 256);
+    expect(blueCenter[2]).toBeGreaterThan(200);
+    expect(blueCenter[0]).toBeLessThan(20);
+    expect(blueCenter[3]).toBe(255);
+
+    // Fit mode: letterboxed horizontally inside 480x480 -> top inside 480x480 is transparent, center green, left red
+    await convertSticker(workspace, bands, "bands-fit.png", undefined, { mode: "fit", x: 0, y: 0, size: 1 });
+    const fitTop = await sampleRGBA("bands-fit.png", 256, 40);
+    expect(fitTop[3]).toBe(0);
+    const fitLeft = await sampleRGBA("bands-fit.png", 40, 256);
+    expect(fitLeft[0]).toBeGreaterThan(200);
+    expect(fitLeft[3]).toBe(255);
+    const fitMid = await sampleRGBA("bands-fit.png", 256, 256);
+    expect(fitMid[1]).toBeGreaterThan(100);
+    expect(fitMid[3]).toBe(255);
+
+    // Still preview produces an upright RGBA PNG preserving aspect ratio
+    await run("ffmpeg", stillPreviewArgs("bands.png", "bands-preview.png"));
+    const preview = await media("bands-preview.png");
+    expect(preview.width).toBe(320);
+    expect(preview.height).toBe(160);
+  });
+
+  test("clamps crop coordinates and swaps rotated video display dimensions", () => {
+    expect(defaultCrop(1600, 900)).toEqual({ mode: "crop", x: (1 - 900 / 1600) / 2, y: 0, size: 1 });
+    expect(defaultCrop(900, 1600)).toEqual({ mode: "crop", x: 0, y: (1 - 900 / 1600) / 2, size: 1 });
+    const clamped = cropFor({ width: 1600, height: 900 }, { mode: "crop", x: 5, y: -2, size: 0.01 });
+    expect(clamped.size).toBe(MIN_CROP_SIZE);
+    expect(clamped.y).toBe(0);
+    expect(clamped.x).toBeCloseTo(1 - MIN_CROP_SIZE * (900 / 1600), 6);
+
+    const portrait = inspectMedia(JSON.stringify({
+      streams: [{
+        codec_type: "video", width: 1920, height: 1080, duration: "2.5",
+        side_data_list: [{ side_data_type: "Display Matrix", rotation: -90 }],
+      }],
+      format: { format_name: "mov,mp4", duration: "2.5" },
+    }), "reel.mp4", "reel.mp4");
+    expect(portrait.width).toBe(1080);
+    expect(portrait.height).toBe(1920);
   });
 
   test("keeps output names distinct on a case-insensitive destination", () => {

@@ -1,9 +1,9 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { copyFile, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
+import { copyFile, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
-  availableFilename, convertSticker, cropFor, defaultCrop, inspectMedia, instagramURL, makeTrimPreview,
+  availableFilename, checkSticker, convertSticker, cropFor, defaultCrop, inspectMedia, instagramURL, makeTrimPreview,
   MIN_CROP_SIZE, prepareMedia, progressPercent, stickerFilename, stillPreviewArgs, validateSticker,
   type Stage, type Workspace,
 } from "../src/sticker.ts";
@@ -69,7 +69,7 @@ describe("sticker conversion", () => {
     expect((await media("preview.mp4")).duration).toBeCloseTo(5, 1);
     const sticker = await convertSticker(workspace, video, "trimmed.png", { start: 2.1, duration: 2.5 });
     expect(sticker.duration).toBeCloseTo(2.5);
-    expect(sticker.bytes).toBeLessThan(300_000);
+    expect(sticker.bytes).toBeLessThanOrEqual(307_200);
     const process = Bun.spawn([
       "ffmpeg", "-v", "error", "-i", "trimmed.png",
       "-vf", "crop=2:2:(iw-2)/2:(ih-2)/2,scale=1:1", "-frames:v", "1",
@@ -79,23 +79,41 @@ describe("sticker conversion", () => {
     expect(await process.exited).toBe(0);
     expect(pixel[2]).toBeGreaterThan(200);
     expect(pixel[0]).toBeLessThan(20);
-    await expect(convertSticker(workspace, video, "too-long.png", { start: 0, duration: 3.1 }))
-      .rejects.toThrow("up to 3 seconds");
+    const longer = await convertSticker(workspace, video, "long-selection.png", { start: 1, duration: 4 });
+    expect(longer.duration).toBeCloseTo(4);
+    expect(longer.bytes).toBeLessThanOrEqual(307_200);
     await expect(convertSticker(workspace, video, "past-end.png", { start: 4, duration: 2 }))
       .rejects.toThrow("within this video");
   }, 120_000);
 
   test("fits motion under the byte cap and validates the real file", async () => {
     const sticker = await convertSticker(workspace, await media("motion.mp4"), "motion.png");
-    expect(sticker.bytes).toBeLessThan(300_000);
+    expect(sticker.bytes).toBeLessThanOrEqual(307_200);
     expect(sticker.width).toBeLessThanOrEqual(512);
-    expect(sticker.duration).toBeLessThanOrEqual(3);
+    expect(sticker.duration).toBeCloseTo(3);
     expect(stages).toContain("Converting");
     expect(stages.at(-1)).toBe("Checking");
     const bytes = await workspace.read(sticker.file);
     expect(validateSticker(bytes).bytes).toBe(bytes.length);
     expect(() => validateSticker(bytes.subarray(0, bytes.length - 12))).toThrow();
   }, 120_000);
+
+  test("accepts the exact byte limit and rejects one byte over", async () => {
+    const square = await convertSticker(workspace, await media("photo.png"), "square.png");
+    const data = await workspace.read(square.file);
+    async function checkPaddedSticker(bytes: number) {
+      const chunk = Buffer.alloc(bytes - data.length, 32);
+      chunk.writeUInt32BE(chunk.length - 12, 0);
+      chunk.write("tEXtPad\0", 4);
+      chunk.writeUInt32BE(Bun.hash.crc32(chunk.subarray(4, -4)), chunk.length - 4);
+      const sticker = Buffer.concat([data.subarray(0, -12), chunk, data.subarray(-12)]);
+      await writeFile(join(dir, "boundary.png"), sticker);
+      return checkSticker(workspace, "boundary.png");
+    }
+    const limit = 307_200;
+    expect(await checkPaddedSticker(limit)).toMatchObject({ bytes: limit });
+    expect(await checkPaddedSticker(limit + 1)).toBeNull();
+  });
 
   test("exports a still as a static PNG and strips EXIF metadata", async () => {
     const photo = await media("photo.png");
@@ -138,12 +156,21 @@ describe("sticker conversion", () => {
     const longApng = await media("five-sec.apng");
     expect(longApng.still).toBe(false);
     expect(longApng.duration).toBeCloseTo(5, 2);
+    const fullSticker = await convertSticker(workspace, longApng, "full-out.png");
+    expect(fullSticker.duration).toBeCloseTo(5, 2);
+    expect(fullSticker.bytes).toBeLessThanOrEqual(307_200);
     const longSticker = await convertSticker(workspace, longApng, "long-out.png", { start: 2.1, duration: 2 });
     expect(longSticker.duration).toBeCloseTo(2, 2);
     const longBytes = await workspace.read("long-out.png");
     expect(validateSticker(longBytes, { animated: true }).duration).toBeCloseTo(2, 2);
     expect(() => validateSticker(longBytes, { animated: false })).toThrow();
   }, 120_000);
+
+  test("measures the full length when a video has no duration metadata", async () => {
+    await run("ffmpeg", ["-v", "error", "-i", "split.mp4", "-c:v", "copy", "-f", "h264", "no-duration.h264"]);
+    const video = await media("no-duration.h264");
+    expect(video.duration).toBeCloseTo(5);
+  });
 
   test("rejects malformed APNG chunk order and zero-duration animations", async () => {
     const chunk = (type: string, payload: Uint8Array): Uint8Array => {

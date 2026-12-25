@@ -1,5 +1,4 @@
-export const MAX_BYTES = 300_000;
-export const MAX_SECONDS = 3;
+export const MAX_BYTES = 300 * 1024;
 const STICKER_EXTENSION = ".png";
 
 export type Source =
@@ -39,7 +38,7 @@ const settings = [
   { size: 96, fps: 6, colors: 24 },
 ];
 export const ENCODE_PASSES = settings.length;
-export const STICKER_SIZE_ERROR = "Couldn’t fit this clip under 300 KB. Try a shorter selection.";
+export const STICKER_SIZE_ERROR = "Couldn’t fit this sticker within 307,200 bytes. Try a shorter clip or a tighter crop.";
 
 export function progressPercent(output: string, progress: ProcessProgress): number {
   if (/^progress=end\r?$/m.test(output)) return 100;
@@ -97,7 +96,7 @@ function displayDimensions(stream: Record<string, unknown>): { width: number; he
   return Math.abs(Math.round(rotation)) % 180 === 90 ? { width: height, height: width } : { width, height };
 }
 
-function probeMedia(probe: string, path: string, name: string): { media: Media; formatName: string; hasDuration: boolean } {
+function probeMedia(probe: string, path: string, name: string): { media: Media; formatName: string } {
   const parsed: unknown = JSON.parse(probe);
   const { streams, format } = record(parsed);
   const stream = Array.isArray(streams)
@@ -113,9 +112,8 @@ function probeMedia(probe: string, path: string, name: string): { media: Media; 
     || formatName === "image2" || formatName === "image2pipe";
   const duration = positive(stream.duration) || positive(container.duration);
   return {
-    media: { path, name, still, duration: still ? 0 : duration || MAX_SECONDS, width, height },
+    media: { path, name, still, duration: still ? 0 : duration, width, height },
     formatName,
-    hasDuration: duration > 0,
   };
 }
 
@@ -280,7 +278,7 @@ export async function prepareMedia(workspace: Workspace, source: Source): Promis
       ]);
       const probed = probeMedia(result, file.path, file.name);
       let item = probed.media;
-      if (!item.still && !probed.hasDuration && (probed.formatName === "apng" || probed.formatName === "webp_anim")) {
+      if (!item.still && !item.duration && (probed.formatName === "apng" || probed.formatName === "webp_anim")) {
         const bytes = await workspace.read(file.path);
         if (probed.formatName === "apng") {
           const png = parsePNG(bytes);
@@ -298,6 +296,14 @@ export async function prepareMedia(workspace: Workspace, source: Source): Promis
           }
         }
       }
+      if (!item.still && !item.duration) {
+        const progress = await workspace.run("ffmpeg", [
+          ...decoder(file.path, 0), "-stats_period", "60", "-progress", "pipe:1", "-f", "null", "-",
+        ]);
+        const duration = positive([...progress.matchAll(/^out_time_us=(\d+)\r?$/gm)].at(-1)?.[1]) / 1_000_000;
+        if (!duration) throw new Error("Couldn’t determine the video duration.");
+        item = { ...item, duration };
+      }
       media.push(item);
     } catch (cause) {
       if (files.length === 1) {
@@ -311,10 +317,10 @@ export async function prepareMedia(workspace: Workspace, source: Source): Promis
 
 export function clipFor(media: Media, selection?: Clip): Clip {
   if (media.still) return { start: 0, duration: 0 };
-  const { start, duration } = selection ?? { start: 0, duration: Math.min(media.duration, MAX_SECONDS) };
+  const { start, duration } = selection ?? { start: 0, duration: media.duration };
   if (!Number.isFinite(start) || !Number.isFinite(duration) || start < 0 || duration <= 0
-      || duration > MAX_SECONDS || start + duration > media.duration + 1e-7) {
-    throw new Error("Choose a clip of up to 3 seconds within this video.");
+      || start + duration > media.duration + 1e-7) {
+    throw new Error("Choose a clip within this video.");
   }
   return { start, duration };
 }
@@ -394,7 +400,7 @@ export async function makeTrimPreview(workspace: Workspace, media: Media, file: 
 
 export function validateSticker(data: Uint8Array, options?: { animated?: boolean }): Omit<Sticker, "file"> {
   const bytes = data.byteLength;
-  if (bytes >= MAX_BYTES) throw new Error("Couldn’t fit this clip under 300 KB. Try a shorter selection.");
+  if (bytes > MAX_BYTES) throw new Error(STICKER_SIZE_ERROR);
   const png = parsePNG(data);
   if (!png) {
     throw new Error("The encoder did not produce a PNG.");
@@ -410,7 +416,7 @@ export function validateSticker(data: Uint8Array, options?: { animated?: boolean
       throw new Error("The encoder did not produce a complete PNG.");
     }
     if (options?.animated === true) {
-      throw new Error("The encoder didn’t produce a complete animation of up to 3 seconds.");
+      throw new Error("The encoder didn’t produce a complete animation.");
     }
     return { width: png.width, bytes, duration: 0 };
   }
@@ -421,8 +427,8 @@ export function validateSticker(data: Uint8Array, options?: { animated?: boolean
     throw new Error("The sticker must loop forever.");
   }
   if (png.frameCount < 2 || png.fctlCount !== png.frameCount || png.fdatCount === 0
-      || png.duration <= 0 || png.duration > MAX_SECONDS + 1e-7) {
-    throw new Error("The encoder didn’t produce a complete animation of up to 3 seconds.");
+      || png.duration <= 0) {
+    throw new Error("The encoder didn’t produce a complete animation.");
   }
   return { width: png.width, bytes, duration: png.duration };
 }
@@ -460,7 +466,7 @@ export function stickerPass(media: Media, file: string, clip: Clip, attempt: num
 export async function checkSticker(
   workspace: Workspace, file: string, options?: { animated?: boolean },
 ): Promise<Sticker | null> {
-  if (await workspace.size(file) >= MAX_BYTES) return null;
+  if (await workspace.size(file) > MAX_BYTES) return null;
   await workspace.report("Checking");
   return { file, ...validateSticker(await workspace.read(file), options) };
 }

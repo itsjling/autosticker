@@ -1,6 +1,6 @@
 # autosticker
 
-autosticker converts images and videos to Signal stickers on macOS. Every export is a square `.png` (static PNG for images, looping APNG for animations) under 300,000 bytes and at most three seconds long.
+autosticker converts images and videos to Signal stickers on macOS. Every export is a square `.png` (static PNG for images, looping APNG for animations) of up to 307,200 bytes. Animations can be any length that fits within that limit.
 
 ## Install on macOS
 
@@ -58,7 +58,7 @@ Before publishing, test app launch, conversion, export, and updates on another M
 
 ## Use the app
 
-Drop files on the window, or open **New Sticker** and click **Choose Files…**. For a video over three seconds, drag the filmstrip handles or enter **Start** and **End** times. Use **Play Selection** to check the clip, then click **Make Sticker**. Click **Cancel** during conversion to stop and edit the clip again. Images pause and can be resumed.
+Drop files on the window, or open **New Sticker** and click **Choose Files…**. To trim a video, use the filmstrip handles or enter **Start** and **End** times. If the editor is closed, open it with **Edit** or **Edit Clip**. Use **Play Selection** to check the clip, then click **Make Sticker**. Click **Cancel** during conversion to stop it. Images pause and can be resumed.
 
 The **Stickers** sidebar shows your newest stickers and drafts first and keeps them across launches. Command-click to select individual stickers, or Shift-click to select a range. **Save** exports the ready stickers in the selection. **Delete** removes the selected items and their files from the app's library. Copies you export stay in their destination folder.
 

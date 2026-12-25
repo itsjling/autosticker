@@ -102,11 +102,11 @@ fn defaultCropX(width: number, height: number): number = width > 0 and height > 
 fn defaultCropY(width: number, height: number): number = width > 0 and height > 0 ? (1 - min(1, width / height)) / 2 : 0
 fn defaultCropXAspect(aspect: number): number = aspect > 0 ? (1 - min(1, 1 / aspect)) / 2 : 0
 fn defaultCropYAspect(aspect: number): number = aspect > 0 ? (1 - min(1, aspect)) / 2 : 0
-fn needsEdit(j: Job): bool = j.duration > 3 or (j.mediaWidth > 0 and j.mediaHeight > 0 and j.mediaWidth != j.mediaHeight)
+fn needsEdit(j: Job): bool = j.mediaWidth > 0 and j.mediaHeight > 0 and j.mediaWidth != j.mediaHeight
 fn newJob(id: string, name: string, source: string, isLink: bool): Job = Job(id=id, name=name, source=source, isLink=isLink, bucket="", state="queued", duration=0, still=false, mediaWidth=0, mediaHeight=0, cropMode="crop", cropX=0, cropY=0, cropSize=1, preview="", file="", bytes=0, width=0, length=0, error="", attempt=1, generation=0, deadline=0, start=0, clipLength=0, trimPreview=emptyPreview())
 fn importJob(id: number, session: string, name: string, source: string, isLink: bool): Job = Job(newJob(`input-${id}`, name, source, isLink), bucket=`${session}-${id}`)
 fn pickedName(path: string): string = match path.split("/").at(-1) { case some(name) => name, case none => "File" }
-fn mediaJob(m: MediaItem, id: string): Job = Job(newJob(id, m.name, m.path, false), bucket=m.bucket, state="queued-media", duration=m.duration, still=m.still, mediaWidth=m.width, mediaHeight=m.height, cropMode="crop", cropX=defaultCropX(m.width, m.height), cropY=defaultCropY(m.width, m.height), cropSize=1, clipLength=min(3, m.duration))
+fn mediaJob(m: MediaItem, id: string): Job = Job(newJob(id, m.name, m.path, false), bucket=m.bucket, state="queued-media", duration=m.duration, still=m.still, mediaWidth=m.width, mediaHeight=m.height, cropMode="crop", cropX=defaultCropX(m.width, m.height), cropY=defaultCropY(m.width, m.height), cropSize=1, clipLength=m.duration)
 fn jobKey(j: Job): string = `${j.id}:${j.state}:${j.attempt}:${j.generation}:${j.deadline}`
 fn jobUpdate(j: Job, updates: JobUpdate[]): option<JobUpdate> = updates.filter(update => update.key == jobKey(j)).at(0)
 fn jobProgress(j: Job, updates: JobUpdate[]): number = match jobUpdate(j, updates) { case some(update) => update.percent, case none => -1 }
@@ -445,15 +445,15 @@ component Autosticker
 
   action setStart(value: number)
     let minLen = min(0.1, selected.duration)
-    let nextStart = max(max(0, clipEnd - 3), min(clipEnd - minLen, value))
-    jobs = jobs.map(job => job.id == selectedId ? Job(job, start=nextStart, clipLength=min(3, clipEnd - nextStart)) : job)
+    let nextStart = max(0, min(clipEnd - minLen, value))
+    jobs = jobs.map(job => job.id == selectedId ? Job(job, start=nextStart, clipLength=(clipEnd - nextStart)) : job)
     seek = nextStart
     playhead = nextStart
     paused = true
   action setEnd(value: number)
     let minLen = min(0.1, selected.duration)
-    let nextEnd = max(start + minLen, min(min(selected.duration, start + 3), value))
-    jobs = jobs.map(job => job.id == selectedId ? Job(job, clipLength=min(3, nextEnd - start)) : job)
+    let nextEnd = max(start + minLen, min(selected.duration, value))
+    jobs = jobs.map(job => job.id == selectedId ? Job(job, clipLength=(nextEnd - start)) : job)
     seek = nextEnd
     playhead = nextEnd
     paused = true
@@ -467,7 +467,7 @@ component Autosticker
     let time = match parseNumber(value) { case some(number) => number, case none => -1 }
     if time >= 0
       if edge == "start"
-        if time < clipEnd - 3 or time > clipEnd - 0.1
+        if time > clipEnd - min(0.1, selected.duration)
           moveSelection(time)
         else
           setStart(time)
@@ -529,8 +529,9 @@ component Autosticker
     previewHeight = height
 
   action editSticker
-    if selected.state == "ready" and not saving
-      editBackup = selected
+    if (selected.state == "ready" or (selected.state == "failed" and (selected.still or selected.duration > 0))) and not saving
+      if selected.state == "ready"
+        editBackup = selected
       let hasPreview = selected.still ? selected.trimPreview.poster != "" : selected.trimPreview.path != ""
       let nextState = hasPreview ? "trim" : "queued-preview"
       jobs = jobs.map(j => j.id == selectedId ? Job(j, state=nextState, deadline=0, attempt=1, generation=j.generation + 1) : j)
@@ -791,7 +792,7 @@ component Autosticker
                       text "Start" font-size=12 color="-exact-secondary-label"
                       input type="number" testId="trim-start" aria-label="Clip start in seconds" value=`${round(start * 100) / 100}` min=0 max=(selected.duration - min(0.1, selected.duration)) step=0.01 change=editTiming("start") width="4.85rem" -exact-control-size="small"
                       text "End" font-size=12 color="-exact-secondary-label" margin-left=3
-                      input type="number" testId="trim-end" aria-label="Clip end in seconds" value=`${round(clipEnd * 100) / 100}` min=(start + min(0.1, selected.duration)) max=min(selected.duration, start + 3) step=0.01 change=editTiming("end") width="4.85rem" -exact-control-size="small"
+                      input type="number" testId="trim-end" aria-label="Clip end in seconds" value=`${round(clipEnd * 100) / 100}` min=(start + min(0.1, selected.duration)) max=selected.duration step=0.01 change=editTiming("end") width="4.85rem" -exact-control-size="small"
                       box flex=1
                       text `${seconds(clipLength)} selected` testId="trim-range" font-size=12 font-weight=650 font-variant-numeric="tabular-nums" color="sticker.accent-text"
                 row min-height=58 flex-shrink=0 align-items="center" gap=10 padding="8px 19px" border-top="1px solid -exact-separator"
@@ -842,6 +843,9 @@ component Autosticker
                       button class=Primary press=resumeJob testId="resume-processing"
                         text (selected.still ? "Make Sticker" : "Resume Import")
                     if selected.state == "failed"
+                      if selected.still or selected.duration > 0
+                        button class=Outlined press=editSticker disabled=saving testId="edit-failed-sticker"
+                          text (selected.still ? "Edit Sticker" : "Edit Clip")
                       if not selected.isLink
                         button class=Outlined press=replaceFile(selected.id) testId=`replace-${selected.id}`
                           text "Replace File…"
@@ -889,7 +893,7 @@ component NewSticker
             button class=Outlined press=importLink testId="add-link" disabled=(url.trim() == "")
               text "Import Link"
       row width="100%" align-items="center" gap=10
-        text "Square PNG & APNG  ·  Up to 3 seconds  ·  Under 300,000 bytes each" flex=1 min-width=0 font-size=12 color="-exact-secondary-label" text-align="center"
+        text "Square PNG & APNG · Up to 307,200 bytes each" flex=1 min-width=0 font-size=12 color="-exact-secondary-label" text-align="center"
         button class=Outlined press=cancel testId="cancel-new-sticker" min-height=25 padding="2px 9px"
           text "Cancel"
 
